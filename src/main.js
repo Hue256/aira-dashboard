@@ -1,9 +1,9 @@
 import './style.css';
 import { ALL_INDIAN_STATES, EVENT_CONFIG, TSHIRT_SIZE_CHART } from './data/mockData.js';
 import {
+  DEFAULT_SHEET_URL,
   exportTeamsCsv,
   formatAadhaar,
-  clearSavedGoogleSheetUrl,
   getSavedGoogleSheetUrl,
   loadFromFile,
   loadFromGoogleSheet,
@@ -27,7 +27,6 @@ const appState = {
   breakdownGroupBy: 'state',      // 'state' | 'city' | 'arena'
   sizeChartUnit: 'both',          // 'both' | 'in' | 'cm'
   filtersPopoverOpen: false,
-  syncPopoverOpen: false,
   openFilterDim: 'state',         // active dimension tab inside Filters popover
   filterDimQueries: { state: '', city: '', college: '', arena: '' },
   expandedTeams: new Set(),
@@ -251,7 +250,7 @@ function renderShell() {
               .join('')}
           </nav>
 
-          <!-- Right Controls: Compact Filters + Data Source Sync Popovers -->
+          <!-- Right Controls: Filters, Refresh, and file upload -->
           <div class="order-2 lg:order-3 flex items-center gap-1.5 relative">
             <!-- Filters Popover Trigger -->
             <div class="relative popover-anchor" id="filters-popover-anchor">
@@ -269,57 +268,21 @@ function renderShell() {
               <div id="filters-popover" class="hidden dropdown-panel absolute right-0 top-full mt-2 w-[320px] sm:w-[370px] rounded-xl p-3 z-50 animate-modal-in"></div>
             </div>
 
-            <!-- Google Sheet / File Sync Popover Trigger -->
-            <div class="relative popover-anchor" id="sync-popover-anchor">
-              <button
-                id="btn-sync-popover"
+            <button
+                id="btn-refresh-sheet"
                 type="button"
                 class="h-8 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                title="Refresh data from the Google Sheet"
               >
                 <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/>
                 </svg>
-                <span>Sync Sheet</span>
+                <span>Refresh</span>
               </button>
-              <div id="sync-popover" class="hidden dropdown-panel absolute right-0 top-full mt-2 w-[310px] sm:w-[360px] rounded-xl p-3.5 z-50 animate-modal-in space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                  <div>
-                    <div class="text-xs font-semibold text-slate-100">Data Source Connection</div>
-                    <div id="sync-popover-detail" class="text-[11px] text-slate-400 font-mono mt-0.5"></div>
-                  </div>
-                </div>
-
-                <form id="sheet-form" class="space-y-2">
-                  <label for="sheet-url-input" class="block text-[10.5px] font-mono uppercase tracking-wider text-slate-400">Google Sheets URL</label>
-                  <input
-                    id="sheet-url-input"
-                    type="url"
-                    value="${escapeHtml(getSavedGoogleSheetUrl())}"
-                    placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=0"
-                    class="w-full h-8 px-2.5 rounded-lg bg-[#080d17] border border-slate-700/80 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
-                  />
-                  <p class="text-[10px] text-slate-500 leading-snug">Paste any public <span class="font-mono text-slate-400">/edit#gid=</span>, <span class="font-mono text-slate-400">/view</span>, or published CSV link — auto-converted for PapaParse.</p>
-                  <button id="btn-load-sheet" type="submit" class="w-full h-8 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/45 text-cyan-100 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition cursor-pointer">
-                    <span>Connect &amp; Sync Live Sheet</span>
-                  </button>
-                </form>
-
-                <button id="btn-disconnect-sheet" type="button" class="w-full h-8 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium transition cursor-pointer">
-                  Disconnect / Clear Sheet
-                </button>
-
-                <div class="border-t border-slate-800 pt-2.5">
-                  <label for="file-upload-input" class="w-full h-8 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-slate-100 text-xs font-medium inline-flex items-center justify-center gap-2 transition cursor-pointer">
-                    <svg class="w-3.5 h-3.5 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                      <polyline points="17 8 12 3 7 8"/>
-                      <line x1="12" y1="3" x2="12" y2="15"/>
-                    </svg>
-                    <span>Upload Local .xlsx / .csv</span>
-                    <input id="file-upload-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
-                  </label>
-                </div>
-              </div>
+              <label for="file-upload-input" class="h-8 px-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap">
+                <span>Upload .xlsx / .csv</span>
+                <input id="file-upload-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+              </label>
               <button
                 id="btn-theme-toggle"
                 type="button"
@@ -352,7 +315,6 @@ function renderShell() {
 // ---------------------------------------------------------------------------
 function renderHeaderState() {
   const badge = document.getElementById('source-badge');
-  const detail = document.getElementById('sync-popover-detail');
   const cfg = {
     sheet: { cls: 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200', dot: 'bg-emerald-400', glow: 'rgba(16,185,129,0.55)' },
     file: { cls: 'bg-cyan-500/12 border-cyan-400/35 text-cyan-200', dot: 'bg-cyan-400', glow: 'rgba(34,211,238,0.55)' },
@@ -361,7 +323,6 @@ function renderHeaderState() {
 
   badge.className = `hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium border whitespace-nowrap ${cfg.cls}`;
   badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full status-beacon ${cfg.dot}" style="--beacon-color:${cfg.glow}"></span><span>${escapeHtml(appState.source.label)}</span>`;
-  detail.textContent = appState.source.detail || '';
   document.querySelectorAll('.nav-tab-btn').forEach((btn) => {
     const active = btn.dataset.tab === appState.activeTab;
     btn.className = `nav-tab-btn px-3 sm:px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer ${
@@ -1232,12 +1193,12 @@ function applyDataset(dataset) {
 
 function setLoadingState(loading) {
   appState.isLoadingData = loading;
-  const btn = document.getElementById('btn-load-sheet');
+  const btn = document.getElementById('btn-refresh-sheet');
   if (!btn) return;
   btn.disabled = loading;
   btn.innerHTML = loading
     ? `<svg class="w-3.5 h-3.5 animate-spin text-cyan-300" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" class="opacity-25"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg><span>Syncing...</span>`
-    : `<span>Connect &amp; Sync Live Sheet</span>`;
+    : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/></svg><span>Refresh</span>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1248,37 +1209,14 @@ function wireEvents() {
     setTheme(appState.theme === 'dark' ? 'light' : 'dark');
   });
 
-  document.getElementById('btn-disconnect-sheet').addEventListener('click', () => {
-    clearSavedGoogleSheetUrl();
-    document.getElementById('sheet-url-input').value = '';
-    applyDataset({
-      teams: [],
-      expenses: [],
-      source: {
-        type: 'none',
-        label: 'No data connected',
-        detail: 'Connect a Google Sheet or upload a registration file.',
-      },
-    });
-    appState.syncPopoverOpen = false;
-    document.getElementById('sync-popover').classList.add('hidden');
-    showToast('Google Sheet disconnected and saved URL cleared.', 'info');
-  });
-
-  // Google Sheet Form
-  document.getElementById('sheet-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const url = document.getElementById('sheet-url-input').value.trim();
-    if (!url) return showToast('Paste a Google Sheets URL first.', 'error');
+  document.getElementById('btn-refresh-sheet').addEventListener('click', async () => {
     setLoadingState(true);
     try {
-      const ds = await loadFromGoogleSheet(url);
+      const ds = await loadFromGoogleSheet(DEFAULT_SHEET_URL);
       applyDataset(ds);
-      appState.syncPopoverOpen = false;
-      document.getElementById('sync-popover').classList.add('hidden');
-      showToast(`Synced Live Sheet (${ds.teams.length} teams).`, 'success');
+      showToast(`Refreshed Live Sheet (${ds.teams.length} teams).`, 'success');
     } catch (err) {
-      showToast(err.message || 'Failed to sync Google Sheet.', 'error');
+      showToast(err.message || 'Failed to refresh Google Sheet.', 'error');
     } finally {
       setLoadingState(false);
     }
@@ -1291,8 +1229,6 @@ function wireEvents() {
     try {
       const ds = await loadFromFile(file);
       applyDataset(ds);
-      appState.syncPopoverOpen = false;
-      document.getElementById('sync-popover').classList.add('hidden');
       showToast(`Loaded "${file.name}" (${ds.teams.length} teams).`, 'success');
     } catch (err) {
       showToast(err.message || 'Failed to parse file.', 'error');
@@ -1304,22 +1240,8 @@ function wireEvents() {
   // Popover toggles
   document.getElementById('btn-filters-popover').addEventListener('click', () => {
     appState.filtersPopoverOpen = !appState.filtersPopoverOpen;
-    if (appState.filtersPopoverOpen) {
-      appState.syncPopoverOpen = false;
-      document.getElementById('sync-popover').classList.add('hidden');
-    }
     renderHeaderState();
     renderFiltersPopover();
-  });
-
-  document.getElementById('btn-sync-popover').addEventListener('click', () => {
-    appState.syncPopoverOpen = !appState.syncPopoverOpen;
-    document.getElementById('sync-popover').classList.toggle('hidden', !appState.syncPopoverOpen);
-    if (appState.syncPopoverOpen) {
-      appState.filtersPopoverOpen = false;
-      renderHeaderState();
-      renderFiltersPopover();
-    }
   });
 
   // Delegated click handler
@@ -1465,10 +1387,6 @@ function wireEvents() {
       renderHeaderState();
       renderFiltersPopover();
     }
-    if (appState.syncPopoverOpen && !t.closest('#sync-popover-anchor')) {
-      appState.syncPopoverOpen = false;
-      document.getElementById('sync-popover').classList.add('hidden');
-    }
   });
 
   // Checkbox filter changes
@@ -1505,8 +1423,6 @@ function wireEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       appState.filtersPopoverOpen = false;
-      appState.syncPopoverOpen = false;
-      document.getElementById('sync-popover').classList.add('hidden');
       renderHeaderState();
       renderFiltersPopover();
     }
@@ -1519,9 +1435,7 @@ function wireEvents() {
 }
 
 async function restoreSavedSheet() {
-  const savedUrl = getSavedGoogleSheetUrl();
-  if (!savedUrl) return;
-  document.getElementById('sheet-url-input').value = savedUrl;
+  const savedUrl = getSavedGoogleSheetUrl() || DEFAULT_SHEET_URL;
   setLoadingState(true);
   try {
     const dataset = await loadFromGoogleSheet(savedUrl);

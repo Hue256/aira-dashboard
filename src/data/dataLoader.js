@@ -9,6 +9,7 @@ import { EVENT_CONFIG } from './mockData.js';
 
 const CATEGORY_ONE = EVENT_CONFIG.categories[0].name; // 'Comet Chase'
 const CATEGORY_TWO = EVENT_CONFIG.categories[1].name; // 'Galactic Goal'
+export const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1IQxiyDav8ovwyuzHOPpp7tga2q5jxq5k_Sgd9Cvj_Bo/edit?gid=143894012#gid=143894012';
 export const GOOGLE_SHEET_STORAGE_KEY = 'aira_sheet_url';
 
 export function getSavedGoogleSheetUrl() {
