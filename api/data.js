@@ -23,7 +23,7 @@ export default async function handler(req, res) {
         const sheets = google.sheets({ version: 'v4', auth });
         const response = await sheets.spreadsheets.values.get({
             spreadsheetId: process.env.GOOGLE_SHEET_ID,
-            range: '1:5000', // Reads the first tab automatically
+            range: 'Registrations!1:5000', // Reads the first tab automatically
         });
 
         const values = response.data.values || [];
