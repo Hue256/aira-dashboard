@@ -1,13 +1,14 @@
 import './style.css';
 import { ALL_INDIAN_STATES, EVENT_CONFIG, TSHIRT_SIZE_CHART } from './data/mockData.js';
 import {
-  DEFAULT_SHEET_URL,
   exportTeamsCsv,
   formatAadhaar,
-  getSavedGoogleSheetUrl,
+  isSensitiveHeader,
+  loadFromApiValues,
   loadFromFile,
-  loadFromGoogleSheet,
   maskAadhaar,
+  maskGenericValue,
+  safeUrl,
 } from './data/dataLoader.js';
 import { FILTER_DIMENSIONS, createFilterStore } from './state/filters.js';
 import { createDashboardCharts, formatINR } from './charts/charts.js';
@@ -16,22 +17,32 @@ import { createDashboardCharts, formatINR } from './charts/charts.js';
 // Application State
 // ---------------------------------------------------------------------------
 const appState = {
+  authStatus: 'checking',         // 'checking' | 'unauthenticated' | 'authenticated'
+  userEmail: '',
+  loginEmail: '',
+  loginError: '',
+  isSigningIn: false,
+  isLoggingOut: false,
   teams: [],
+  rawHeaders: [],
   expenses: [],
   source: {
     type: 'none',
     label: 'No data connected',
-    detail: 'Connect a Google Sheet or upload a registration file.',
+    detail: 'Waiting for authenticated sheet sync.',
   },
-  activeTab: 'overview',          // 'overview' | 'teams' | 'finance' | 'logistics'
+  activeTab: 'overview',          // 'overview' | 'teams' | 'finance' | 'logistics' | 'sensitive'
   breakdownGroupBy: 'state',      // 'state' | 'city' | 'arena'
   sizeChartUnit: 'both',          // 'both' | 'in' | 'cm'
   filtersPopoverOpen: false,
   openFilterDim: 'state',         // active dimension tab inside Filters popover
   filterDimQueries: { state: '', city: '', college: '', arena: '' },
   expandedTeams: new Set(),
-  revealedAadhaar: new Set(),     // `${registrationId}:${role}`
-  revealAllAadhaar: false,
+  revealedSensitiveTeams: new Set(),
+  revealSensitive: false,         // default masked for safe screen-sharing
+  sensitiveView: 'structured',    // 'structured' | 'all-columns'
+  sensitiveSearch: '',
+  sensitivePage: 1,
   tablePage: 1,
   tablePageSize: 12,
   isLoadingData: false,
@@ -204,6 +215,149 @@ function computeStats(teams, expenses) {
   };
 }
 
+function renderThemeToggleButton() {
+  const isDark = appState.theme === 'dark';
+  return `
+    <button
+      id="btn-theme-toggle"
+      type="button"
+      data-action="toggle-theme"
+      class="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 inline-flex items-center justify-center transition cursor-pointer shrink-0"
+      aria-label="Toggle dark theme"
+      aria-pressed="${isDark}"
+      title="${isDark ? 'Switch to light theme' : 'Switch to dark theme'}"
+    >
+      <svg data-theme-icon="light" class="${isDark ? 'hidden' : ''} w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" />
+      </svg>
+      <svg data-theme-icon="dark" class="${isDark ? '' : 'hidden'} w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" />
+      </svg>
+    </button>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// Auth Screens (Checking Session + Clean Minimal Login)
+// ---------------------------------------------------------------------------
+function renderCheckingScreen() {
+  charts.destroyAll();
+  document.getElementById('app').innerHTML = `
+    <div class="aira-dashboard min-h-screen w-full flex flex-col items-center justify-center p-4 bg-slate-50 text-slate-900">
+      <div class="fixed top-4 right-4">${renderThemeToggleButton()}</div>
+      <div class="mc-card rounded-2xl px-7 py-6 flex flex-col items-center gap-3 max-w-xs w-full text-center">
+        <div class="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center">
+          <svg class="w-5 h-5 text-cyan-500 animate-spin" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.2" class="opacity-25"/>
+            <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="text-sm font-semibold text-slate-100">Mission AIRA A27</div>
+          <div class="text-xs font-mono text-slate-400 mt-0.5">Verifying session…</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLoginScreen() {
+  charts.destroyAll();
+  const hasErr = Boolean(appState.loginError);
+  document.getElementById('app').innerHTML = `
+    <div class="aira-dashboard min-h-screen w-full flex flex-col items-center justify-center p-4 bg-slate-50 text-slate-900">
+      <div class="fixed top-4 right-4 z-10">${renderThemeToggleButton()}</div>
+
+      <div class="w-full max-w-sm mc-card rounded-2xl p-6 sm:p-7 space-y-5 animate-modal-in">
+        <!-- Brand -->
+        <div class="flex flex-col items-center text-center gap-2.5">
+          <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-cyan-400/25 to-slate-900 border border-cyan-400/40 flex items-center justify-center shadow-sm">
+            <svg class="w-5 h-5 text-cyan-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="4" y="8" width="16" height="11" rx="3" />
+              <path d="M12 8V4" />
+              <circle cx="9" cy="13.5" r="1.4" fill="currentColor" stroke="none" />
+              <circle cx="15" cy="13.5" r="1.4" fill="currentColor" stroke="none" />
+              <path d="M2 12v3M22 12v3" stroke-linecap="round" />
+            </svg>
+          </div>
+          <div>
+            <h1 class="text-lg font-bold tracking-tight text-slate-100">Mission AIRA A27</h1>
+            <p class="text-xs text-slate-400 mt-0.5">Command Dashboard · Authorized Sign In</p>
+          </div>
+        </div>
+
+        <!-- Error Banner -->
+        <div
+          id="login-error-banner"
+          role="alert"
+          class="${hasErr ? '' : 'hidden'} rounded-lg border px-3 py-2.5 text-xs flex items-start gap-2 bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-500/40"
+        >
+          <svg class="w-4 h-4 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"/>
+            <path stroke-linecap="round" d="M12 8v4.5m0 3.5h.01"/>
+          </svg>
+          <span id="login-error-text">${escapeHtml(appState.loginError)}</span>
+        </div>
+
+        <!-- Login Form -->
+        <form id="login-form" class="space-y-4" novalidate>
+          <div class="space-y-1.5">
+            <label for="login-email" class="block text-xs font-medium text-slate-300">Email</label>
+            <input
+              id="login-email"
+              name="email"
+              type="email"
+              autocomplete="email"
+              required
+              value="${escapeHtml(appState.loginEmail)}"
+              placeholder="name@domain.com"
+              class="w-full h-10 px-3 rounded-lg border text-sm focus:outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20 transition"
+            />
+          </div>
+
+          <div class="space-y-1.5">
+            <label for="login-code" class="block text-xs font-medium text-slate-300">6-digit Google Authenticator Code</label>
+            <input
+              id="login-code"
+              name="code"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="7"
+              required
+              placeholder="000000"
+              class="w-full h-10 px-3 rounded-lg border text-center font-mono text-base tracking-[0.28em] focus:outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20 transition"
+            />
+          </div>
+
+          <button
+            id="btn-login-submit"
+            type="submit"
+            ${appState.isSigningIn ? 'disabled' : ''}
+            class="w-full h-10 rounded-lg bg-cyan-600 hover:bg-cyan-500 dark:bg-cyan-500 dark:hover:bg-cyan-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-sm"
+          >
+            ${
+              appState.isSigningIn
+                ? `<svg class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" class="opacity-30"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg><span>Verifying…</span>`
+                : `<span>Verify &amp; Sign In</span>`
+            }
+          </button>
+        </form>
+
+        <p class="text-[11px] text-center text-slate-400 leading-relaxed pt-1 border-t border-slate-800/80">
+          Protected by TOTP verification and a 30-day HttpOnly session cookie.
+        </p>
+      </div>
+    </div>
+  `;
+
+  const focusTarget = appState.loginEmail
+    ? document.getElementById('login-code')
+    : document.getElementById('login-email');
+  focusTarget?.focus();
+}
+
 // ---------------------------------------------------------------------------
 // App Shell (Fixed Viewport Header + Tab Stage + Floating Popovers)
 // ---------------------------------------------------------------------------
@@ -212,9 +366,9 @@ function renderShell() {
     <div class="aira-dashboard min-h-screen lg:h-screen lg:w-screen lg:overflow-hidden flex flex-col bg-slate-50 text-slate-900">
       <!-- Compact Single-Row Command Header -->
       <header class="shrink-0 z-30 border-b border-slate-200 bg-white px-3 sm:px-4 shadow-sm">
-        <div class="min-h-[54px] py-2 lg:py-0 lg:h-[54px] flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5">
+        <div class="min-h-[54px] py-2 lg:py-0 lg:h-[54px] flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
           <!-- Brand + Source Badge -->
-          <div class="flex items-center gap-2.5 min-w-0">
+          <div class="flex items-center gap-2 min-w-0">
             <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400/25 to-slate-900 border border-cyan-400/40 flex items-center justify-center shrink-0">
               <svg class="w-4 h-4 text-cyan-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="4" y="8" width="16" height="11" rx="3" />
@@ -237,69 +391,96 @@ function renderShell() {
               { id: 'teams', label: 'Teams' },
               { id: 'finance', label: 'Finance' },
               { id: 'logistics', label: 'Logistics' },
+              { id: 'sensitive', label: 'Sensitive Info', icon: 'lock' },
             ]
               .map(
                 (tab) => `
               <button
                 type="button"
                 data-tab="${tab.id}"
-                class="nav-tab-btn px-3 sm:px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer"
-              >${tab.label}</button>
+                class="nav-tab-btn px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer inline-flex items-center gap-1"
+              >${
+                tab.icon === 'lock'
+                  ? `<svg class="w-3 h-3 shrink-0 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`
+                  : ''
+              }<span>${tab.label}</span></button>
             `
               )
               .join('')}
           </nav>
 
-          <!-- Right Controls: Filters, Refresh, and file upload -->
-          <div class="order-2 lg:order-3 flex items-center gap-1.5 relative">
+          <!-- Right Controls: Filters, Refresh, Upload, Email, Logout, Theme -->
+          <div class="order-2 lg:order-3 flex items-center gap-1.5 relative flex-wrap justify-end">
             <!-- Filters Popover Trigger -->
             <div class="relative popover-anchor" id="filters-popover-anchor">
               <button
                 id="btn-filters-popover"
                 type="button"
+                data-action="toggle-filters"
                 class="h-8 px-2.5 rounded-lg bg-[#0c1424] hover:bg-slate-800 border border-slate-700/80 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
               >
                 <svg class="w-3.5 h-3.5 text-cyan-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M3 4h18l-7 8v6l-4 2v-8L3 4z"/>
                 </svg>
-                <span>Filters</span>
+                <span class="hidden sm:inline">Filters</span>
                 <span id="header-filter-count" class="hidden px-1.5 py-0.2 rounded-full bg-cyan-400/25 text-cyan-200 font-mono text-[10px]"></span>
               </button>
-              <div id="filters-popover" class="hidden dropdown-panel absolute right-0 top-full mt-2 w-[320px] sm:w-[370px] rounded-xl p-3 z-50 animate-modal-in"></div>
+              <div id="filters-popover" class="hidden dropdown-panel absolute right-0 top-full mt-2 w-[310px] sm:w-[370px] rounded-xl p-3 z-50 animate-modal-in"></div>
             </div>
 
             <button
-                id="btn-refresh-sheet"
-                type="button"
-                class="h-8 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                title="Refresh data from the Google Sheet"
-              >
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/>
-                </svg>
-                <span>Refresh</span>
-              </button>
-              <label for="file-upload-input" class="h-8 px-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap">
-                <span>Upload .xlsx / .csv</span>
-                <input id="file-upload-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
-              </label>
-              <button
-                id="btn-theme-toggle"
-                type="button"
-                class="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 inline-flex items-center justify-center transition cursor-pointer"
-                aria-label="Toggle dark theme"
-                aria-pressed="${appState.theme === 'dark'}"
-                title="${appState.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}"
-              >
-                <svg data-theme-icon="light" class="${appState.theme === 'dark' ? 'hidden' : ''} w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" />
-                </svg>
-                <svg data-theme-icon="dark" class="${appState.theme === 'dark' ? '' : 'hidden'} w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" />
-                </svg>
-              </button>
+              id="btn-refresh-sheet"
+              type="button"
+              data-action="refresh-data"
+              class="h-8 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              title="Refresh data from the authenticated Google Sheet"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/>
+              </svg>
+              <span class="hidden sm:inline">Refresh</span>
+            </button>
+
+            <label
+              for="file-upload-input"
+              title="Upload local .xlsx / .csv file"
+              class="h-8 px-2 sm:px-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              <span class="hidden xl:inline">Upload</span>
+              <input id="file-upload-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+            </label>
+
+            <!-- Signed-in Email + Log Out -->
+            <div class="hidden md:flex items-center gap-1.5 pl-1.5 border-l border-slate-200 dark:border-slate-700">
+              <span
+                id="header-user-email"
+                class="text-[11px] font-mono text-slate-400 truncate max-w-[140px] xl:max-w-[190px]"
+                title="${escapeHtml(appState.userEmail)}"
+              >${escapeHtml(appState.userEmail)}</span>
             </div>
+
+            <button
+              id="btn-logout"
+              type="button"
+              data-action="logout"
+              ${appState.isLoggingOut ? 'disabled' : ''}
+              title="Log out${appState.userEmail ? ` (${escapeHtml(appState.userEmail)})` : ''}"
+              class="h-8 px-2.5 rounded-lg border border-rose-300/70 bg-rose-50 hover:bg-rose-100 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 dark:text-rose-200 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                <polyline points="16 17 21 12 16 7"/>
+                <line x1="21" y1="12" x2="9" y2="12"/>
+              </svg>
+              <span>Log out</span>
+            </button>
+
+            ${renderThemeToggleButton()}
           </div>
         </div>
       </header>
@@ -314,7 +495,14 @@ function renderShell() {
 // Header & Popovers
 // ---------------------------------------------------------------------------
 function renderHeaderState() {
+  const emailEl = document.getElementById('header-user-email');
+  if (emailEl) {
+    emailEl.textContent = appState.userEmail || '';
+    emailEl.title = appState.userEmail || '';
+  }
+
   const badge = document.getElementById('source-badge');
+  if (!badge) return;
   const cfg = {
     sheet: { cls: 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200', dot: 'bg-emerald-400', glow: 'rgba(16,185,129,0.55)' },
     file: { cls: 'bg-cyan-500/12 border-cyan-400/35 text-cyan-200', dot: 'bg-cyan-400', glow: 'rgba(34,211,238,0.55)' },
@@ -325,10 +513,15 @@ function renderHeaderState() {
   badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full status-beacon ${cfg.dot}" style="--beacon-color:${cfg.glow}"></span><span>${escapeHtml(appState.source.label)}</span>`;
   document.querySelectorAll('.nav-tab-btn').forEach((btn) => {
     const active = btn.dataset.tab === appState.activeTab;
-    btn.className = `nav-tab-btn px-3 sm:px-3.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer ${
+    const isSensitive = btn.dataset.tab === 'sensitive';
+    btn.className = `nav-tab-btn px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer inline-flex items-center gap-1 ${
       active
-        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35 shadow-sm'
-        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+        ? isSensitive
+          ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40 shadow-sm'
+          : 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35 shadow-sm'
+        : isSensitive
+          ? 'text-slate-400 hover:text-amber-200 border border-transparent'
+          : 'text-slate-400 hover:text-slate-200 border border-transparent'
     }`;
   });
 
@@ -357,7 +550,9 @@ function setTheme(theme) {
   localStorage.setItem('aira_theme', appState.theme);
   document.documentElement.classList.toggle('dark', appState.theme === 'dark');
   updateThemeToggle();
-  renderActiveTab();
+  if (appState.authStatus === 'authenticated') {
+    renderActiveTab();
+  }
 }
 
 function renderFiltersPopover() {
@@ -634,7 +829,7 @@ function renderOverviewTab(dimTeams) {
 }
 
 // ---------------------------------------------------------------------------
-// TAB 2: Teams (Expandable Rows + Lead/M2–M4/Mentor + Masked Aadhaar)
+// TAB 2: Teams (Clean operational view — zero sensitive personal/banking fields)
 // ---------------------------------------------------------------------------
 function renderTeamsTab() {
   const teams = filterStore.applyTeams(appState.teams);
@@ -655,7 +850,6 @@ function renderTeamsTab() {
     { key: 'squadCount', label: 'Squad' },
     { key: 'college', label: 'College / Location' },
     { key: 'totalPayable', label: 'Payable' },
-    { key: 'paymentProofUrl', label: 'Links', nosort: true },
     { key: 'paymentStatus', label: 'Status' },
   ];
 
@@ -679,11 +873,10 @@ function renderTeamsTab() {
                   ? 'bg-cyan-500/10 border-cyan-400/30 text-cyan-200'
                   : 'bg-teal-500/12 border-teal-400/30 text-teal-200';
 
+            const leadName = t.members.find((m) => m.isTeamLead)?.name || t.members[0]?.name || '—';
+
             const membersHtml = t.members
               .map((m) => {
-                const aKey = `${t.registrationId}:${m.role}`;
-                const revealed = appState.revealAllAadhaar || appState.revealedAadhaar.has(aKey);
-                const aadhaarDisplay = revealed ? formatAadhaar(m.aadhaar) : maskAadhaar(m.aadhaar);
                 const accommBadge =
                   m.accom === 'Boys Hostel'
                     ? 'bg-cyan-500/12 text-cyan-200 border-cyan-400/30'
@@ -697,42 +890,16 @@ function renderTeamsTab() {
 
                 return `
                   <tr class="hover:bg-slate-800/35">
-                    <td class="px-2.5 py-1.5 whitespace-nowrap">
+                    <td class="px-3 py-1.5 whitespace-nowrap">
                       <span class="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded ${m.isTeamLead ? 'bg-cyan-500/20 border border-cyan-400/40 text-cyan-200' : 'bg-slate-800 text-slate-300 border border-slate-700'}">${escapeHtml(m.role)}</span>
                     </td>
-                    <td class="px-2.5 py-1.5 font-medium text-slate-100 whitespace-nowrap">${escapeHtml(m.name)}</td>
-                    <td class="px-2.5 py-1.5 text-slate-300 whitespace-nowrap">${escapeHtml(m.gender)}</td>
-                    <td class="px-2.5 py-1.5 font-mono text-[11px] text-slate-300 whitespace-nowrap">${escapeHtml(m.phone)}</td>
-                    <td class="px-2.5 py-1.5 whitespace-nowrap">
-                      <div class="inline-flex items-center gap-1.5 font-mono text-[11px] ${revealed ? 'text-amber-200' : 'text-slate-400'}">
-                        <span>${escapeHtml(aadhaarDisplay)}</span>
-                        ${
-                          m.aadhaar
-                            ? `<button type="button" data-toggle-aadhaar="${escapeHtml(aKey)}" title="${revealed ? 'Hide Aadhaar' : 'Reveal Aadhaar'}" class="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-cyan-200 transition cursor-pointer">
-                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                  ${
-                                    revealed
-                                      ? `<path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>`
-                                      : `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`
-                                  }
-                                </svg>
-                              </button>`
-                            : ''
-                        }
-                      </div>
-                    </td>
-                    <td class="px-2.5 py-1.5 whitespace-nowrap"><span class="font-mono font-semibold text-[10.5px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">${escapeHtml(m.tshirtSize)}</span></td>
-                    <td class="px-2.5 py-1.5 whitespace-nowrap"><span class="text-[10.5px] px-1.5 py-0.5 rounded border ${foodBadge}">${escapeHtml(m.food)}</span></td>
-                    <td class="px-2.5 py-1.5 whitespace-nowrap">
+                    <td class="px-3 py-1.5 font-medium text-slate-100 whitespace-nowrap">${escapeHtml(m.name)}</td>
+                    <td class="px-3 py-1.5 text-slate-300 whitespace-nowrap">${escapeHtml(m.gender)}</td>
+                    <td class="px-3 py-1.5 whitespace-nowrap"><span class="font-mono font-semibold text-[10.5px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">${escapeHtml(m.tshirtSize)}</span></td>
+                    <td class="px-3 py-1.5 whitespace-nowrap"><span class="text-[10.5px] px-1.5 py-0.5 rounded border ${foodBadge}">${escapeHtml(m.food)}</span></td>
+                    <td class="px-3 py-1.5 whitespace-nowrap">
                       <span class="text-[10.5px] px-1.5 py-0.5 rounded border ${accommBadge}">${escapeHtml(m.accom)}</span>
                       <span class="font-mono text-[10px] text-slate-500 ml-1">${m.accomFee > 0 ? formatINR(m.accomFee) : '₹0'}</span>
-                    </td>
-                    <td class="px-2.5 py-1.5 whitespace-nowrap">
-                      <div class="flex items-center gap-1">
-                        ${m.photoUrl ? externalLinkBadge(m.photoUrl, 'Photo', 'cyan') : ''}
-                        ${m.cutoutUrl ? externalLinkBadge(m.cutoutUrl, 'Cutout', 'amber') : ''}
-                        ${!m.photoUrl && !m.cutoutUrl ? '<span class="text-[10px] text-slate-600">—</span>' : ''}
-                      </div>
                     </td>
                   </tr>
                 `;
@@ -749,9 +916,9 @@ function renderTeamsTab() {
                     <span class="font-mono text-xs font-semibold text-cyan-200">${escapeHtml(t.registrationId)}</span>
                   </div>
                 </td>
-                <td class="px-3 py-2 min-w-[155px]">
+                <td class="px-3 py-2 min-w-[165px]">
                   <div class="font-semibold text-slate-100 leading-tight">${escapeHtml(t.teamName)}</div>
-                  <div class="text-[10.5px] text-slate-500 truncate max-w-[180px]">${escapeHtml(t.contactEmail || t.members[0]?.name || '—')}</div>
+                  <div class="text-[10.5px] text-slate-500 truncate max-w-[190px]">Lead: ${escapeHtml(leadName)}</div>
                 </td>
                 <td class="px-3 py-2 whitespace-nowrap">
                   <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10.5px] font-medium border ${isCat1 ? 'bg-cyan-500/10 border-cyan-400/30 text-cyan-200' : 'bg-amber-500/10 border-amber-400/30 text-amber-200'}">
@@ -761,19 +928,13 @@ function renderTeamsTab() {
                 <td class="px-3 py-2 whitespace-nowrap">
                   <span class="inline-block px-2 py-0.5 rounded-md text-[10.5px] font-mono border ${compCls}">${t.squadCount}m · ${escapeHtml(t.teamComposition)}</span>
                 </td>
-                <td class="px-3 py-2 max-w-[230px]">
+                <td class="px-3 py-2 max-w-[250px]">
                   <div class="text-xs text-slate-200 truncate" title="${escapeHtml(t.college)}">${escapeHtml(t.college)}</div>
                   <div class="text-[10.5px] text-slate-500 truncate">${escapeHtml(t.city)}, ${escapeHtml(t.state)}</div>
                 </td>
                 <td class="px-3 py-2 whitespace-nowrap">
                   <div class="font-mono text-xs font-semibold text-slate-100 tabular-nums">${formatINR(t.totalPayable)}</div>
                   <div class="text-[10px] font-mono text-slate-500">Reg ${formatINR(t.regFeeTotal)} + Stay ${formatINR(t.accomFeeTotal)}</div>
-                </td>
-                <td class="px-3 py-2 whitespace-nowrap">
-                  <div class="flex items-center gap-1.5">
-                    ${externalLinkBadge(t.paymentProofUrl, 'Proof', 'cyan')}
-                    ${externalLinkBadge(t.teamDriveFolderUrl, 'Drive', 'amber')}
-                  </div>
                 </td>
                 <td class="px-3 py-2 whitespace-nowrap">
                   <span class="inline-block px-2 py-0.5 rounded-full text-[10.5px] font-mono border ${statusCls}">${escapeHtml(t.paymentStatus)}</span>
@@ -783,35 +944,32 @@ function renderTeamsTab() {
                 isExp
                   ? `<tr class="bg-[#060c16]">
                       <td colspan="${columns.length}" class="p-0">
-                        <div class="border-l-2 border-cyan-400/70 px-3.5 py-2.5 space-y-2.5">
+                        <div class="border-l-2 border-cyan-400/70 px-3.5 py-2.5 space-y-2">
                           <div class="rounded-lg border border-slate-800/90 bg-[#091120] overflow-x-auto">
-                            <table class="w-full text-left border-collapse min-w-[760px]">
+                            <table class="w-full text-left border-collapse min-w-[560px]">
                               <thead class="bg-[#0b1528] border-b border-slate-800 text-[9.5px] font-mono uppercase tracking-wider text-slate-400">
                                 <tr>
-                                  <th class="px-2.5 py-1.5">Role</th>
-                                  <th class="px-2.5 py-1.5">Member Name</th>
-                                  <th class="px-2.5 py-1.5">Gender</th>
-                                  <th class="px-2.5 py-1.5">Phone</th>
-                                  <th class="px-2.5 py-1.5">Aadhaar</th>
-                                  <th class="px-2.5 py-1.5">T-Shirt</th>
-                                  <th class="px-2.5 py-1.5">Food</th>
-                                  <th class="px-2.5 py-1.5">Accom &amp; Fee</th>
-                                  <th class="px-2.5 py-1.5">Media</th>
+                                  <th class="px-3 py-1.5">Role</th>
+                                  <th class="px-3 py-1.5">Member Name</th>
+                                  <th class="px-3 py-1.5">Gender</th>
+                                  <th class="px-3 py-1.5">T-Shirt</th>
+                                  <th class="px-3 py-1.5">Food</th>
+                                  <th class="px-3 py-1.5">Accommodation &amp; Fee</th>
                                 </tr>
                               </thead>
                               <tbody class="divide-y divide-slate-800/60 text-xs">${membersHtml}</tbody>
                             </table>
                           </div>
-                          <!-- Mentor Info Bar -->
+                          <!-- Non-sensitive Mentor Summary + Link to Sensitive Info -->
                           <div class="rounded-lg border border-slate-800/80 bg-[#091120]/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                               <span class="font-mono text-[10px] uppercase tracking-wider text-amber-300 bg-amber-500/12 border border-amber-400/30 px-1.5 py-0.5 rounded">Mentor</span>
                               <span class="font-semibold text-slate-100">${escapeHtml(t.mentor?.name || 'Not Provided')}</span>
                               <span class="text-slate-400">${escapeHtml(t.mentor?.designation || '—')}</span>
-                              <span class="font-mono text-[11px] text-slate-300">${escapeHtml(t.mentor?.phone || '—')}</span>
-                              <span class="font-mono text-[11px] text-slate-400">${escapeHtml(t.mentor?.email || '—')}</span>
                             </div>
-                            <div>${t.mentor?.collegeIdImageUrl ? externalLinkBadge(t.mentor.collegeIdImageUrl, 'College ID', 'violet') : '<span class="text-[10px] font-mono text-slate-600">No ID image</span>'}</div>
+                            <button type="button" data-jump-tab="sensitive" data-focus-team="${escapeHtml(t.registrationId)}" class="text-[11px] font-mono text-amber-300 hover:underline cursor-pointer">
+                              Contacts, IDs &amp; proofs → Sensitive Info
+                            </button>
                           </div>
                         </div>
                       </td>
@@ -829,16 +987,13 @@ function renderTeamsTab() {
         <div class="flex items-center gap-2 flex-1 min-w-0 flex-wrap">
           <div class="relative flex-1 min-w-[200px] max-w-sm">
             <svg class="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="teams-search-input" type="search" value="${escapeHtml(filterStore.getState().search)}" placeholder="Search ID, team, member, college, UTR..." class="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[#080d17] border border-slate-700/80 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70" />
+            <input id="teams-search-input" type="search" value="${escapeHtml(filterStore.getState().search)}" placeholder="Search ID, team, member, college, city..." class="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[#080d17] border border-slate-700/80 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70" />
           </div>
           ${renderActivePillsStrip()}
         </div>
 
         <div class="flex items-center gap-1.5 flex-wrap shrink-0">
           <span class="text-[11px] font-mono text-cyan-200 bg-cyan-500/10 border border-cyan-400/25 px-2 py-1 rounded-md">${teams.length} teams · ${memberTotal} members</span>
-          <button id="btn-global-aadhaar" type="button" class="h-8 px-2.5 rounded-lg border text-[11px] font-mono transition cursor-pointer ${appState.revealAllAadhaar ? 'bg-amber-500/18 border-amber-400/45 text-amber-200' : 'bg-[#080e1a] border-slate-700/80 text-slate-300 hover:border-cyan-400/40'}">
-            ${appState.revealAllAadhaar ? 'Aadhaar: Shown' : 'Aadhaar: Masked'}
-          </button>
           <button id="btn-toggle-expand-all" type="button" class="h-8 px-2.5 rounded-lg bg-[#080e1a] hover:bg-slate-800 border border-slate-700/80 text-slate-300 text-[11px] font-medium transition cursor-pointer">
             ${allExpanded ? 'Collapse Page' : 'Expand Page'}
           </button>
@@ -851,7 +1006,7 @@ function renderTeamsTab() {
       <!-- Scrollable Table Container -->
       <div class="flex-1 min-h-0 mc-card rounded-xl flex flex-col overflow-hidden">
         <div class="flex-1 min-h-0 inner-scroll">
-          <table class="w-full text-left border-collapse min-w-[940px]">
+          <table class="w-full text-left border-collapse min-w-[820px]">
             <thead class="sticky top-0 z-10 bg-[#090f1d] border-b border-slate-800 text-[10.5px] font-mono uppercase tracking-wider text-slate-400">
               <tr>
                 ${columns
@@ -950,12 +1105,15 @@ function renderFinanceTab(dimTeams) {
         </div>
       </div>
 
-      <!-- Right: Team Payment Verification List -->
+      <!-- Right: Clean Team Payment Status Summary (banking/UTR moved to Sensitive Info) -->
       <div class="lg:col-span-8 min-h-[360px] lg:min-h-0 mc-card rounded-xl flex flex-col overflow-hidden">
         <div class="shrink-0 p-3 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h2 class="text-sm font-semibold text-slate-100">Team Payment Verification</h2>
-            <p class="text-[11px] text-slate-400">Bank transfer details, UTR references &amp; proof receipts</p>
+            <h2 class="text-sm font-semibold text-slate-100">Team Payment Status</h2>
+            <p class="text-[11px] text-slate-400">
+              Non-sensitive payment summary ·
+              <button type="button" data-jump-tab="sensitive" class="text-amber-300 hover:underline font-mono cursor-pointer">Bank, UTR &amp; proofs in Sensitive Info →</button>
+            </p>
           </div>
           <div class="flex items-center gap-1 flex-wrap">
             ${[
@@ -976,23 +1134,21 @@ function renderFinanceTab(dimTeams) {
         </div>
 
         <div class="flex-1 min-h-0 inner-scroll">
-          <table class="w-full text-left border-collapse min-w-[820px]">
+          <table class="w-full text-left border-collapse min-w-[620px]">
             <thead class="sticky top-0 z-10 bg-[#090f1d] border-b border-slate-800 text-[10px] font-mono uppercase tracking-wider text-slate-400">
               <tr>
                 <th class="px-3 py-2">Team</th>
-                <th class="px-3 py-2">Account Holder</th>
-                <th class="px-3 py-2">Bank</th>
+                <th class="px-3 py-2">Arena</th>
+                <th class="px-3 py-2">Squad</th>
                 <th class="px-3 py-2">Tx Date</th>
                 <th class="px-3 py-2">Amount / Payable</th>
-                <th class="px-3 py-2">UTR / Reference</th>
-                <th class="px-3 py-2">Proof</th>
                 <th class="px-3 py-2">Status</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-800/60 text-xs">
               ${
                 payments.length === 0
-                  ? `<tr><td colspan="8" class="py-10 text-center text-slate-500">No teams match this payment filter.</td></tr>`
+                  ? `<tr><td colspan="6" class="py-10 text-center text-slate-500">No teams match this payment filter.</td></tr>`
                   : payments
                       .map((t) => {
                         const cls =
@@ -1005,17 +1161,15 @@ function renderFinanceTab(dimTeams) {
                           <tr class="hover:bg-slate-800/35">
                             <td class="px-3 py-2 whitespace-nowrap">
                               <div class="font-mono text-[11px] font-semibold text-cyan-200">${escapeHtml(t.registrationId)}</div>
-                              <div class="text-[11px] text-slate-300 truncate max-w-[140px]">${escapeHtml(t.teamName)}</div>
+                              <div class="text-[11px] text-slate-300 truncate max-w-[180px]">${escapeHtml(t.teamName)}</div>
                             </td>
-                            <td class="px-3 py-2 text-slate-200 whitespace-nowrap">${escapeHtml(t.accountHolderName || '—')}</td>
-                            <td class="px-3 py-2 text-slate-400 whitespace-nowrap max-w-[150px] truncate">${escapeHtml(t.bankName || '—')}</td>
+                            <td class="px-3 py-2 text-slate-300 whitespace-nowrap">${escapeHtml(t.arena)}</td>
+                            <td class="px-3 py-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">${t.squadCount}m · ${escapeHtml(t.teamComposition)}</td>
                             <td class="px-3 py-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">${escapeHtml(t.transactionDate || '—')}</td>
                             <td class="px-3 py-2 whitespace-nowrap">
                               <div class="font-mono text-xs font-semibold ${t.transactionAmount < t.totalPayable ? 'text-rose-300' : 'text-emerald-300'}">${formatINR(t.transactionAmount)}</div>
                               <div class="text-[10px] font-mono text-slate-500">of ${formatINR(t.totalPayable)}</div>
                             </td>
-                            <td class="px-3 py-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">${escapeHtml(t.utrReference || '—')}</td>
-                            <td class="px-3 py-2 whitespace-nowrap">${externalLinkBadge(t.paymentProofUrl, 'Proof', 'cyan')}</td>
                             <td class="px-3 py-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-[10px] font-mono border ${cls}">${escapeHtml(t.paymentStatus)}</span></td>
                           </tr>
                         `;
@@ -1029,7 +1183,9 @@ function renderFinanceTab(dimTeams) {
     </div>
   `;
 
-  charts.renderExpenseBreakdown('finExp', document.getElementById('fin-chart-exp'), s);
+  if (appState.expenses.length > 0) {
+    charts.renderExpenseBreakdown('finExp', document.getElementById('fin-chart-exp'), s);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1166,9 +1322,335 @@ function renderLogisticsTab(dimTeams) {
 }
 
 // ---------------------------------------------------------------------------
+// TAB 5: Sensitive Info (100% raw columns + masked by default)
+// ---------------------------------------------------------------------------
+function renderMaskedOrValue(value, header, isRevealed) {
+  const str = String(value ?? '').trim();
+  if (!str) return `<span class="text-slate-500">—</span>`;
+
+  const sensitive = isSensitiveHeader(header);
+  const url = safeUrl(str);
+
+  if (sensitive && !isRevealed) {
+    return `<span class="font-mono text-[11px] text-slate-400 select-none">${escapeHtml(maskGenericValue(str, header))}</span>`;
+  }
+
+  if (url) {
+    return externalLinkBadge(url, 'Open Link', 'cyan');
+  }
+
+  if (sensitive && (String(header).toLowerCase().includes('aadhaar') || String(header).toLowerCase().includes('aadhar'))) {
+    return `<span class="font-mono text-[11px] text-amber-300">${escapeHtml(formatAadhaar(str))}</span>`;
+  }
+
+  return `<span class="${sensitive ? 'font-mono text-[11px] text-amber-200' : 'text-slate-200'}">${escapeHtml(str)}</span>`;
+}
+
+function getFilteredSensitiveTeams() {
+  const dimTeams = filterStore.applyDimensions(appState.teams);
+  const q = appState.sensitiveSearch.trim().toLowerCase();
+  if (!q) return dimTeams;
+
+  return dimTeams.filter((t) => {
+    const idHit =
+      (t.registrationId || '').toLowerCase().includes(q) ||
+      (t.teamName || '').toLowerCase().includes(q) ||
+      (t.college || '').toLowerCase().includes(q) ||
+      (t.city || '').toLowerCase().includes(q) ||
+      (t.state || '').toLowerCase().includes(q) ||
+      (t.arena || '').toLowerCase().includes(q);
+    if (idHit) return true;
+    return (t.members || []).some((m) => (m.name || '').toLowerCase().includes(q));
+  });
+}
+
+function getSensitiveFieldCount() {
+  if (appState.rawHeaders.length > 0) return appState.rawHeaders.length;
+  const firstRaw = appState.teams[0]?.raw;
+  return firstRaw ? Object.keys(firstRaw).length : 0;
+}
+
+function renderSensitiveTab() {
+  const filtered = getFilteredSensitiveTeams();
+  const totalPages = Math.max(1, Math.ceil(filtered.length / appState.tablePageSize));
+  if (appState.sensitivePage > totalPages) appState.sensitivePage = totalPages;
+  const startIdx = (appState.sensitivePage - 1) * appState.tablePageSize;
+  const pageTeams = filtered.slice(startIdx, startIdx + appState.tablePageSize);
+
+  // Derive 100% column list preserving sheet order
+  let allHeaders = appState.rawHeaders;
+  if (!allHeaders || allHeaders.length === 0) {
+    const set = new Set();
+    allHeaders = [];
+    for (const t of appState.teams) {
+      for (const k of Object.keys(t.raw || {})) {
+        if (!set.has(k)) {
+          set.add(k);
+          allHeaders.push(k);
+        }
+      }
+    }
+  }
+
+  const colCount = allHeaders.length;
+  const globalShown = appState.revealSensitive;
+
+  // Keys already displayed cleanly in the Structured cards (to auto-list any extras underneath!)
+  const coreStructuredKeys = new Set([
+    'registration id', 'submitted at', 'arena', 'team name', 'college', 'city', 'state',
+    'contact email', 'squad count', 'reg fee total', 'accom count', 'accom fee total',
+    'total payable', 'account holder name', 'bank name', 'transaction date',
+    'transaction amount', 'utr / reference', 'payment proof url', 'team drive folder url',
+    'mentor name', 'mentor phone', 'mentor email', 'mentor college id image url', 'mentor designation',
+  ]);
+  for (const p of ['lead', 'm2', 'm3', 'm4']) {
+    for (const suf of ['name', 'phone', 'aadhaar', 'aadhar', 'food', 'accom', 'gender', 'tshirt size', 't-shirt', 't-shirt size', 'photo url', 'cutout url']) {
+      coreStructuredKeys.add(`${p} ${suf}`);
+    }
+  }
+
+  let bodyContent = '';
+  if (pageTeams.length === 0) {
+    bodyContent = `<div class="py-12 text-center text-slate-400 text-sm">No teams match your search or filters.</div>`;
+  } else if (appState.sensitiveView === 'all-columns') {
+    bodyContent = `
+      <table class="w-full text-left border-collapse whitespace-nowrap">
+        <thead class="sticky top-0 z-20 bg-[#090f1d] border-b border-slate-800 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+          <tr>
+            <th class="sticky left-0 z-30 bg-[#090f1d] px-3 py-2.5 border-r border-slate-800">Reveal</th>
+            ${allHeaders
+              .map((h) => {
+                const sens = isSensitiveHeader(h);
+                return `<th class="px-3 py-2.5 ${sens ? 'text-amber-300' : 'text-slate-400'}">${escapeHtml(h)}${sens ? ' <span title="Sensitive field">•</span>' : ''}</th>`;
+              })
+              .join('')}
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800/60 text-xs">
+          ${pageTeams
+            .map((t) => {
+              const rowRevealed = globalShown || appState.revealedSensitiveTeams.has(t.registrationId);
+              return `
+                <tr class="hover:bg-slate-800/35">
+                  <td class="sticky left-0 z-10 bg-[#0b1322] px-3 py-2 border-r border-slate-800">
+                    <button
+                      type="button"
+                      data-toggle-sensitive-team="${escapeHtml(t.registrationId)}"
+                      title="${rowRevealed ? 'Hide values for this team' : 'Show values for this team'}"
+                      class="px-2 py-0.5 rounded border text-[10px] font-mono transition cursor-pointer ${rowRevealed ? 'bg-amber-500/20 border-amber-400/45 text-amber-200' : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-cyan-400/40'}"
+                    >${rowRevealed ? 'Hide' : 'Show'}</button>
+                  </td>
+                  ${allHeaders
+                    .map((h) => `<td class="px-3 py-2 max-w-[260px] truncate" title="${rowRevealed || !isSensitiveHeader(h) ? escapeHtml(t.raw?.[h] ?? '') : 'Masked — click Show'}">${renderMaskedOrValue(t.raw?.[h] ?? '', h, rowRevealed)}</td>`)
+                    .join('')}
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  } else {
+    // Structured view grouped by team: Banking/UTR + Members Contacts/IDs + Mentor + Extra raw columns
+    bodyContent = `
+      <div class="p-3 space-y-3">
+        ${pageTeams
+          .map((t) => {
+            const rowRevealed = globalShown || appState.revealedSensitiveTeams.has(t.registrationId);
+            const extraEntries = Object.entries(t.raw || {}).filter(
+              ([k, v]) => !coreStructuredKeys.has(k.trim().toLowerCase()) && String(v ?? '').trim() !== ''
+            );
+
+            return `
+              <div class="rounded-xl border border-slate-800/90 bg-[#080f1d]/80 overflow-hidden">
+                <!-- Team Card Header -->
+                <div class="px-3.5 py-2.5 border-b border-slate-800/80 bg-[#0b1426] flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2 min-w-0">
+                    <span class="font-mono text-xs font-semibold text-cyan-200">${escapeHtml(t.registrationId)}</span>
+                    <span class="font-semibold text-sm text-slate-100 truncate">${escapeHtml(t.teamName)}</span>
+                    <span class="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">${escapeHtml(t.arena)}</span>
+                    <span class="text-[11px] text-slate-400 truncate">${escapeHtml(t.college)} · ${escapeHtml(t.city)}, ${escapeHtml(t.state)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    data-toggle-sensitive-team="${escapeHtml(t.registrationId)}"
+                    class="h-7 px-2.5 rounded-md border text-[11px] font-mono inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                      rowRevealed
+                        ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                        : 'bg-[#080d17] border-slate-700 text-slate-300 hover:border-cyan-400/50'
+                    }"
+                  >
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      ${
+                        rowRevealed
+                          ? `<path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>`
+                          : `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`
+                      }
+                    </svg>
+                    <span>${rowRevealed ? 'Hide Row' : 'Show Row'}</span>
+                  </button>
+                </div>
+
+                <!-- Grid: Banking & Payment + Mentor -->
+                <div class="p-3 grid grid-cols-1 xl:grid-cols-12 gap-3 text-xs">
+                  <!-- Banking / Transaction -->
+                  <div class="xl:col-span-7 rounded-lg border border-slate-800/80 bg-[#091120] p-2.5 space-y-2">
+                    <div class="text-[10px] font-mono uppercase tracking-wider text-amber-300">Banking &amp; Payment Verification</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2">
+                      <div><div class="text-[10px] text-slate-500">Account Holder</div><div>${renderMaskedOrValue(t.accountHolderName, 'Account Holder Name', rowRevealed)}</div></div>
+                      <div><div class="text-[10px] text-slate-500">Bank Name</div><div>${renderMaskedOrValue(t.bankName, 'Bank Name', rowRevealed)}</div></div>
+                      <div><div class="text-[10px] text-slate-500">UTR / Reference</div><div>${renderMaskedOrValue(t.utrReference, 'UTR / Reference', rowRevealed)}</div></div>
+                      <div><div class="text-[10px] text-slate-500">Tx Amount / Date</div><div class="font-mono text-[11px] text-slate-200">${formatINR(t.transactionAmount)} <span class="text-slate-500">${t.transactionDate ? `· ${escapeHtml(t.transactionDate)}` : ''}</span></div></div>
+                      <div><div class="text-[10px] text-slate-500">Contact Email</div><div>${renderMaskedOrValue(t.contactEmail, 'Contact Email', rowRevealed)}</div></div>
+                      <div><div class="text-[10px] text-slate-500">Proof &amp; Drive</div><div class="flex items-center gap-1.5 flex-wrap mt-0.5">${renderMaskedOrValue(t.paymentProofUrl, 'Payment Proof URL', rowRevealed)}${t.teamDriveFolderUrl ? ` ${renderMaskedOrValue(t.teamDriveFolderUrl, 'Team Drive Folder URL', rowRevealed)}` : ''}</div></div>
+                    </div>
+                  </div>
+
+                  <!-- Mentor -->
+                  <div class="xl:col-span-5 rounded-lg border border-slate-800/80 bg-[#091120] p-2.5 space-y-2">
+                    <div class="text-[10px] font-mono uppercase tracking-wider text-violet-300">Mentor Details &amp; ID Proof</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
+                      <div><div class="text-[10px] text-slate-500">Name &amp; Role</div><div class="text-slate-100 font-medium">${escapeHtml(t.mentor?.name || '—')} <span class="text-slate-500 font-normal text-[11px]">${t.mentor?.designation ? `(${escapeHtml(t.mentor.designation)})` : ''}</span></div></div>
+                      <div><div class="text-[10px] text-slate-500">Mentor Phone</div><div>${renderMaskedOrValue(t.mentor?.phone, 'Mentor Phone', rowRevealed)}</div></div>
+                      <div><div class="text-[10px] text-slate-500">Mentor Email</div><div>${renderMaskedOrValue(t.mentor?.email, 'Mentor Email', rowRevealed)}</div></div>
+                      <div><div class="text-[10px] text-slate-500">College ID Image</div><div>${renderMaskedOrValue(t.mentor?.collegeIdImageUrl, 'Mentor College ID Image URL', rowRevealed)}</div></div>
+                    </div>
+                  </div>
+
+                  <!-- Member Contacts, Aadhaar & Media -->
+                  <div class="xl:col-span-12 rounded-lg border border-slate-800/80 bg-[#091120] overflow-x-auto">
+                    <table class="w-full text-left border-collapse min-w-[660px] text-xs">
+                      <thead class="bg-[#0c1629] border-b border-slate-800 text-[9.5px] font-mono uppercase tracking-wider text-slate-400">
+                        <tr>
+                          <th class="px-2.5 py-1.5">Role</th>
+                          <th class="px-2.5 py-1.5">Member Name</th>
+                          <th class="px-2.5 py-1.5">Phone</th>
+                          <th class="px-2.5 py-1.5">Aadhaar / ID</th>
+                          <th class="px-2.5 py-1.5">Photo URL</th>
+                          <th class="px-2.5 py-1.5">Cutout URL</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-800/60">
+                        ${t.members
+                          .map(
+                            (m) => `
+                          <tr class="hover:bg-slate-800/30">
+                            <td class="px-2.5 py-1.5"><span class="font-mono text-[10px] px-1.5 py-0.5 rounded ${m.isTeamLead ? 'bg-cyan-500/20 border border-cyan-400/40 text-cyan-200' : 'bg-slate-800 text-slate-300 border border-slate-700'}">${escapeHtml(m.role)}</span></td>
+                            <td class="px-2.5 py-1.5 font-medium text-slate-100 whitespace-nowrap">${escapeHtml(m.name)}</td>
+                            <td class="px-2.5 py-1.5 whitespace-nowrap">${renderMaskedOrValue(m.phone, `${m.role} Phone`, rowRevealed)}</td>
+                            <td class="px-2.5 py-1.5 whitespace-nowrap">${renderMaskedOrValue(m.aadhaar, `${m.role} Aadhaar`, rowRevealed)}</td>
+                            <td class="px-2.5 py-1.5 whitespace-nowrap">${renderMaskedOrValue(m.photoUrl, `${m.role} Photo URL`, rowRevealed)}</td>
+                            <td class="px-2.5 py-1.5 whitespace-nowrap">${renderMaskedOrValue(m.cutoutUrl, `${m.role} Cutout URL`, rowRevealed)}</td>
+                          </tr>
+                        `
+                          )
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  ${
+                    extraEntries.length > 0
+                      ? `<div class="xl:col-span-12 rounded-lg border border-slate-800/80 bg-[#091120] p-2.5">
+                          <div class="text-[10px] font-mono uppercase tracking-wider text-cyan-300 mb-2">Additional Sheet Columns (${extraEntries.length})</div>
+                          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-2">
+                            ${extraEntries
+                              .map(
+                                ([k, v]) => `
+                              <div class="min-w-0">
+                                <div class="text-[10px] font-mono text-slate-500 truncate" title="${escapeHtml(k)}">${escapeHtml(k)}</div>
+                                <div class="truncate">${renderMaskedOrValue(v, k, rowRevealed)}</div>
+                              </div>
+                            `
+                              )
+                              .join('')}
+                          </div>
+                        </div>`
+                      : ''
+                  }
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  document.getElementById('tab-stage').innerHTML = `
+    <div class="h-full min-h-0 flex flex-col gap-2.5 p-3 sm:p-4 overflow-hidden">
+      <!-- Subtle Privacy Notice -->
+      <div class="shrink-0 rounded-lg border px-3 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/35 dark:border-amber-500/35 dark:text-amber-200">
+        <div class="flex items-center gap-2">
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span><strong>Restricted Tab:</strong> Sensitive fields default to masked (<span class="font-mono">••••1234</span>) for safe presenting &amp; screen-sharing.</span>
+        </div>
+        <span class="font-mono text-[10px] opacity-80">${colCount} total sheet columns preserved</span>
+      </div>
+
+      <!-- Toolbar -->
+      <div class="shrink-0 mc-card rounded-xl px-3 py-2 flex flex-col md:flex-row md:items-center justify-between gap-2">
+        <div class="flex items-center gap-2 flex-1 min-w-0 flex-wrap">
+          <div class="relative flex-1 min-w-[200px] max-w-sm">
+            <svg class="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="sensitive-search-input" type="search" value="${escapeHtml(appState.sensitiveSearch)}" placeholder="Search by Team Name, Reg ID, member..." class="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[#080d17] border border-slate-700/80 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70" />
+          </div>
+          ${renderActivePillsStrip()}
+        </div>
+
+        <div class="flex items-center gap-1.5 flex-wrap shrink-0">
+          <!-- Sub-view toggle -->
+          <div class="inline-flex rounded-lg bg-[#060b14] border border-slate-800 p-0.5">
+            <button type="button" data-sensitive-view="structured" class="px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${appState.sensitiveView === 'structured' ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35' : 'text-slate-400 hover:text-slate-200 border border-transparent'}">Structured</button>
+            <button type="button" data-sensitive-view="all-columns" class="px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${appState.sensitiveView === 'all-columns' ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35' : 'text-slate-400 hover:text-slate-200 border border-transparent'}">All Columns (${colCount})</button>
+          </div>
+
+          <!-- Master Masking Toggle -->
+          <button
+            id="btn-toggle-sensitive"
+            type="button"
+            data-action="toggle-sensitive-all"
+            class="h-8 px-3 rounded-lg border text-[11px] font-mono font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+              globalShown
+                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                : 'bg-[#080e1a] border-slate-700 text-slate-200 hover:border-amber-400/50'
+            }"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              ${
+                globalShown
+                  ? `<path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>`
+                  : `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`
+              }
+            </svg>
+            <span>${globalShown ? 'Hide Sensitive Values' : 'Show Sensitive Values'}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scrollable Records Area -->
+      <div class="flex-1 min-h-0 mc-card rounded-xl flex flex-col overflow-hidden">
+        <div class="flex-1 min-h-0 inner-scroll">${bodyContent}</div>
+
+        <!-- Pagination -->
+        <div class="shrink-0 px-3.5 py-2 border-t border-slate-800/80 bg-[#080d17] flex items-center justify-between text-[11px] font-mono text-slate-400">
+          <span>Showing ${filtered.length === 0 ? 0 : startIdx + 1}–${Math.min(startIdx + appState.tablePageSize, filtered.length)} of ${filtered.length} teams · ${getSensitiveFieldCount()} columns</span>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-sens-prev" type="button" ${appState.sensitivePage <= 1 ? 'disabled' : ''} class="h-6 px-2.5 rounded border border-slate-700 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">Prev</button>
+            <span class="px-2 text-slate-200">${appState.sensitivePage} / ${totalPages}</span>
+            <button id="btn-sens-next" type="button" ${appState.sensitivePage >= totalPages ? 'disabled' : ''} class="h-6 px-2.5 rounded border border-slate-700 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">Next</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
 // Active Render Coordinator
 // ---------------------------------------------------------------------------
 function renderActiveTab() {
+  if (appState.authStatus !== 'authenticated') return;
   charts.destroyAll();
   renderHeaderState();
   renderFiltersPopover();
@@ -1178,15 +1660,46 @@ function renderActiveTab() {
   else if (appState.activeTab === 'teams') renderTeamsTab();
   else if (appState.activeTab === 'finance') renderFinanceTab(dimTeams);
   else if (appState.activeTab === 'logistics') renderLogisticsTab(dimTeams);
+  else if (appState.activeTab === 'sensitive') renderSensitiveTab();
+}
+
+function resetDashboardState() {
+  charts.destroyAll();
+  appState.authStatus = 'unauthenticated';
+  appState.userEmail = '';
+  appState.teams = [];
+  appState.rawHeaders = [];
+  appState.expenses = [];
+  appState.source = {
+    type: 'none',
+    label: 'No data connected',
+    detail: 'Waiting for authenticated sheet sync.',
+  };
+  appState.activeTab = 'overview';
+  appState.filtersPopoverOpen = false;
+  appState.expandedTeams.clear();
+  appState.revealedSensitiveTeams.clear();
+  appState.revealSensitive = false;
+  appState.sensitiveView = 'structured';
+  appState.sensitiveSearch = '';
+  appState.sensitivePage = 1;
+  appState.tablePage = 1;
+  appState.filterDimQueries = { state: '', city: '', college: '', arena: '' };
+  filterStore.setPaymentFilter('All');
+  filterStore.clearAll();
+  localStorage.removeItem('aira_sheet_url');
 }
 
 function applyDataset(dataset) {
   appState.teams = dataset.teams;
+  appState.rawHeaders = dataset.rawHeaders || [];
   appState.expenses = dataset.expenses;
   appState.source = dataset.source;
   appState.tablePage = 1;
+  appState.sensitivePage = 1;
   appState.expandedTeams.clear();
-  appState.revealedAadhaar.clear();
+  appState.revealedSensitiveTeams.clear();
+  appState.revealSensitive = false;
   filterStore.syncWithDataset(appState.teams);
   renderActiveTab();
 }
@@ -1197,62 +1710,189 @@ function setLoadingState(loading) {
   if (!btn) return;
   btn.disabled = loading;
   btn.innerHTML = loading
-    ? `<svg class="w-3.5 h-3.5 animate-spin text-cyan-300" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" class="opacity-25"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg><span>Syncing...</span>`
-    : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/></svg><span>Refresh</span>`;
+    ? `<svg class="w-3.5 h-3.5 animate-spin text-cyan-300" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" class="opacity-25"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg><span class="hidden sm:inline">Syncing…</span>`
+    : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/></svg><span class="hidden sm:inline">Refresh</span>`;
 }
 
 // ---------------------------------------------------------------------------
-// Events
+// Authenticated API Flow
+// ---------------------------------------------------------------------------
+async function fetchDashboardData({ initial = false, notify = false } = {}) {
+  if (!initial) setLoadingState(true);
+  try {
+    const res = await fetch('/api/data', {
+      method: 'GET',
+      credentials: 'include',
+    });
+
+    if (res.status === 401) {
+      resetDashboardState();
+      appState.authStatus = 'unauthenticated';
+      if (!initial) {
+        appState.loginError = 'Your session expired. Please sign in again.';
+      }
+      renderLoginScreen();
+      return false;
+    }
+
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload.error || `Failed to load data (HTTP ${res.status}).`);
+    }
+
+    const dataset = loadFromApiValues(payload.values || []);
+    appState.userEmail = String(payload.email || appState.userEmail || '').trim();
+    const wasAuthenticated = appState.authStatus === 'authenticated';
+    appState.authStatus = 'authenticated';
+    appState.loginError = '';
+
+    if (!wasAuthenticated) {
+      renderShell();
+    }
+    applyDataset(dataset);
+    if (notify) {
+      showToast(`Refreshed Live Sheet (${dataset.teams.length} teams).`, 'success');
+    }
+    return true;
+  } catch (err) {
+    if (initial) {
+      resetDashboardState();
+      appState.authStatus = 'unauthenticated';
+      appState.loginError = err.message || 'Unable to verify session. Please sign in.';
+      renderLoginScreen();
+    } else {
+      showToast(err.message || 'Failed to load data from server.', 'error');
+    }
+    return false;
+  } finally {
+    if (!initial) setLoadingState(false);
+  }
+}
+
+async function handleLoginSubmit(form) {
+  const email = String(form.querySelector('#login-email')?.value || '').trim();
+  const code = String(form.querySelector('#login-code')?.value || '').replace(/\s+/g, '');
+
+  appState.loginEmail = email;
+
+  if (!email || !/^\d{6}$/.test(code)) {
+    appState.loginError = 'Enter a valid email and 6-digit Google Authenticator code.';
+    renderLoginScreen();
+    return;
+  }
+
+  appState.isSigningIn = true;
+  appState.loginError = '';
+  renderLoginScreen();
+
+  try {
+    const res = await fetch('/api/auth', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      appState.isSigningIn = false;
+      appState.loginError = data.error || 'Authentication failed. Please check your email and code.';
+      renderLoginScreen();
+      return;
+    }
+
+    appState.isSigningIn = false;
+    appState.userEmail = String(data.email || email).trim();
+    appState.loginError = '';
+    renderCheckingScreen();
+    const ok = await fetchDashboardData({ initial: true });
+    if (ok) {
+      showToast(`Signed in as ${appState.userEmail}.`, 'success');
+    }
+  } catch (err) {
+    appState.isSigningIn = false;
+    appState.loginError = err.message || 'Network error while signing in.';
+    renderLoginScreen();
+  }
+}
+
+async function handleLogout() {
+  if (appState.isLoggingOut) return;
+  appState.isLoggingOut = true;
+  const logoutBtn = document.getElementById('btn-logout');
+  if (logoutBtn) logoutBtn.disabled = true;
+
+  try {
+    await fetch('/api/logout', {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // Still clear client state even if network request fails
+  } finally {
+    appState.isLoggingOut = false;
+    resetDashboardState();
+    appState.authStatus = 'unauthenticated';
+    appState.loginError = '';
+    renderLoginScreen();
+    showToast('Signed out.', 'info');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Events (Delegated once on document so auth/dashboard swaps never double-bind)
 // ---------------------------------------------------------------------------
 function wireEvents() {
-  document.getElementById('btn-theme-toggle').addEventListener('click', () => {
-    setTheme(appState.theme === 'dark' ? 'light' : 'dark');
-  });
-
-  document.getElementById('btn-refresh-sheet').addEventListener('click', async () => {
-    setLoadingState(true);
-    try {
-      const ds = await loadFromGoogleSheet(DEFAULT_SHEET_URL);
-      applyDataset(ds);
-      showToast(`Refreshed Live Sheet (${ds.teams.length} teams).`, 'success');
-    } catch (err) {
-      showToast(err.message || 'Failed to refresh Google Sheet.', 'error');
-    } finally {
-      setLoadingState(false);
+  // Login form submission
+  document.addEventListener('submit', (e) => {
+    if (e.target.id === 'login-form') {
+      e.preventDefault();
+      void handleLoginSubmit(e.target);
     }
-  });
-
-  // File Upload (.xlsx / .csv)
-  document.getElementById('file-upload-input').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const ds = await loadFromFile(file);
-      applyDataset(ds);
-      showToast(`Loaded "${file.name}" (${ds.teams.length} teams).`, 'success');
-    } catch (err) {
-      showToast(err.message || 'Failed to parse file.', 'error');
-    } finally {
-      e.target.value = '';
-    }
-  });
-
-  // Popover toggles
-  document.getElementById('btn-filters-popover').addEventListener('click', () => {
-    appState.filtersPopoverOpen = !appState.filtersPopoverOpen;
-    renderHeaderState();
-    renderFiltersPopover();
   });
 
   // Delegated click handler
   document.addEventListener('click', (e) => {
     const t = e.target;
 
-    // Navigation tab switch
+    // Theme toggle (works on both login screen and dashboard)
+    if (t.closest('[data-action="toggle-theme"]')) {
+      setTheme(appState.theme === 'dark' ? 'light' : 'dark');
+      return;
+    }
+
+    // Log out button
+    if (t.closest('[data-action="logout"]')) {
+      void handleLogout();
+      return;
+    }
+
+    // Refresh authenticated Google Sheet data
+    if (t.closest('[data-action="refresh-data"]')) {
+      void fetchDashboardData({ initial: false, notify: true });
+      return;
+    }
+
+    // Filters popover toggle
+    if (t.closest('[data-action="toggle-filters"]')) {
+      appState.filtersPopoverOpen = !appState.filtersPopoverOpen;
+      renderHeaderState();
+      renderFiltersPopover();
+      return;
+    }
+
+    if (appState.authStatus !== 'authenticated') return;
+
+    // Navigation tab switch (supports optional data-focus-team jump to Sensitive Info)
     const navBtn = t.closest('[data-tab], [data-jump-tab]');
     if (navBtn) {
       const next = navBtn.dataset.tab || navBtn.dataset.jumpTab;
-      if (next && next !== appState.activeTab) {
+      const focusTeam = navBtn.dataset.focusTeam;
+      if (focusTeam) {
+        appState.sensitiveSearch = focusTeam;
+        appState.sensitivePage = 1;
+      }
+      if (next && (next !== appState.activeTab || focusTeam)) {
         appState.activeTab = next;
         renderActiveTab();
       }
@@ -1305,21 +1945,47 @@ function wireEvents() {
       return;
     }
 
-    // Global Aadhaar privacy toggle
-    if (t.closest('#btn-global-aadhaar')) {
-      appState.revealAllAadhaar = !appState.revealAllAadhaar;
-      renderTeamsTab();
+    // Sensitive tab sub-view toggle
+    const sensViewBtn = t.closest('[data-sensitive-view]');
+    if (sensViewBtn) {
+      appState.sensitiveView = sensViewBtn.dataset.sensitiveView;
+      renderSensitiveTab();
       return;
     }
 
-    // Per-member Aadhaar eye toggle (stop bubbling so row doesn't collapse!)
-    const eyeBtn = t.closest('[data-toggle-aadhaar]');
-    if (eyeBtn) {
-      e.stopPropagation();
-      const k = eyeBtn.dataset.toggleAadhaar;
-      if (appState.revealedAadhaar.has(k)) appState.revealedAadhaar.delete(k);
-      else appState.revealedAadhaar.add(k);
-      renderTeamsTab();
+    // Master masking toggle in Sensitive Info tab
+    if (t.closest('[data-action="toggle-sensitive-all"]')) {
+      appState.revealSensitive = !appState.revealSensitive;
+      if (!appState.revealSensitive) appState.revealedSensitiveTeams.clear();
+      renderSensitiveTab();
+      return;
+    }
+
+    // Per-team reveal toggle in Sensitive Info tab
+    const sensTeamBtn = t.closest('[data-toggle-sensitive-team]');
+    if (sensTeamBtn) {
+      const id = sensTeamBtn.dataset.toggleSensitiveTeam;
+      if (appState.revealedSensitiveTeams.has(id)) appState.revealedSensitiveTeams.delete(id);
+      else appState.revealedSensitiveTeams.add(id);
+      renderSensitiveTab();
+      return;
+    }
+
+    // Sensitive tab pagination
+    if (t.closest('#btn-sens-prev')) {
+      if (appState.sensitivePage > 1) {
+        appState.sensitivePage -= 1;
+        renderSensitiveTab();
+      }
+      return;
+    }
+    if (t.closest('#btn-sens-next')) {
+      const total = getFilteredSensitiveTeams().length;
+      const max = Math.max(1, Math.ceil(total / appState.tablePageSize));
+      if (appState.sensitivePage < max) {
+        appState.sensitivePage += 1;
+        renderSensitiveTab();
+      }
       return;
     }
 
@@ -1389,21 +2055,60 @@ function wireEvents() {
     }
   });
 
-  // Checkbox filter changes
-  document.addEventListener('change', (e) => {
-    const cb = e.target.closest('[data-filter-cb]');
+  // Checkbox filter changes & optional local file upload
+  document.addEventListener('change', async (e) => {
+    const target = e.target;
+
+    if (target.id === 'file-upload-input') {
+      const file = target.files?.[0];
+      if (!file) return;
+      try {
+        const ds = await loadFromFile(file);
+        applyDataset(ds);
+        showToast(`Loaded "${file.name}" (${ds.teams.length} teams).`, 'success');
+      } catch (err) {
+        showToast(err.message || 'Failed to parse file.', 'error');
+      } finally {
+        target.value = '';
+      }
+      return;
+    }
+
+    const cb = target.closest('[data-filter-cb]');
     if (cb) {
       appState.tablePage = 1;
       filterStore.toggle(cb.dataset.filterCb, cb.value);
     }
   });
 
-  // Inputs (dropdown search + teams search)
+  // Inputs (dropdown search + teams search + OTP formatting)
   document.addEventListener('input', (e) => {
+    if (e.target.id === 'login-email') {
+      appState.loginEmail = e.target.value;
+      return;
+    }
+    if (e.target.id === 'login-code') {
+      e.target.value = e.target.value.replace(/[^\d\s]/g, '').slice(0, 7);
+      return;
+    }
+
     const popSearch = e.target.closest('[data-pop-search]');
     if (popSearch) {
       appState.filterDimQueries[popSearch.dataset.popSearch] = popSearch.value;
       renderFiltersPopover();
+      return;
+    }
+    if (e.target.id === 'sensitive-search-input') {
+      const val = e.target.value;
+      const pos = e.target.selectionStart;
+      appState.sensitiveSearch = val;
+      appState.sensitivePage = 1;
+      renderSensitiveTab();
+      const nextInp = document.getElementById('sensitive-search-input');
+      if (nextInp) {
+        nextInp.focus();
+        if (pos !== null) nextInp.setSelectionRange(pos, pos);
+      }
       return;
     }
     if (e.target.id === 'teams-search-input') {
@@ -1421,7 +2126,7 @@ function wireEvents() {
 
   // Escape closes popovers
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && appState.filtersPopoverOpen) {
       appState.filtersPopoverOpen = false;
       renderHeaderState();
       renderFiltersPopover();
@@ -1430,27 +2135,15 @@ function wireEvents() {
 
   // Filter store reactive updates
   filterStore.subscribe(() => {
-    renderActiveTab();
+    if (appState.authStatus === 'authenticated') {
+      renderActiveTab();
+    }
   });
 }
 
-async function restoreSavedSheet() {
-  const savedUrl = getSavedGoogleSheetUrl() || DEFAULT_SHEET_URL;
-  setLoadingState(true);
-  try {
-    const dataset = await loadFromGoogleSheet(savedUrl);
-    applyDataset(dataset);
-  } catch (error) {
-    showToast(`Could not restore the saved Google Sheet: ${error.message || 'Unknown error.'}`, 'error');
-  } finally {
-    setLoadingState(false);
-  }
-}
-
 // ---------------------------------------------------------------------------
-// Bootstrap
+// Bootstrap: Check existing session via GET /api/data
 // ---------------------------------------------------------------------------
-renderShell();
 wireEvents();
-renderActiveTab();
-void restoreSavedSheet();
+renderCheckingScreen();
+void fetchDashboardData({ initial: true });

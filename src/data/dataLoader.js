@@ -1,6 +1,7 @@
 /**
- * Mission AIRA A27 — Exact Google Sheet CSV & Excel Data Loader
- * Maps 1-row-per-team sheets containing Lead, M2–M4, Mentor, and banking/UTR columns.
+ * Mission AIRA A27 — Authenticated Sheets & Excel Data Loader
+ * Converts 2D row arrays from GET /api/data (and optional local .xlsx/.csv uploads)
+ * into canonical 1-object-per-team records with Lead, M2–M4, Mentor, and banking fields.
  */
 
 import Papa from 'papaparse';
@@ -9,20 +10,6 @@ import { EVENT_CONFIG } from './mockData.js';
 
 const CATEGORY_ONE = EVENT_CONFIG.categories[0].name; // 'Comet Chase'
 const CATEGORY_TWO = EVENT_CONFIG.categories[1].name; // 'Galactic Goal'
-export const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1IQxiyDav8ovwyuzHOPpp7tga2q5jxq5k_Sgd9Cvj_Bo/edit?gid=143894012#gid=143894012';
-export const GOOGLE_SHEET_STORAGE_KEY = 'aira_sheet_url';
-
-export function getSavedGoogleSheetUrl() {
-  return localStorage.getItem(GOOGLE_SHEET_STORAGE_KEY) || '';
-}
-
-export function saveGoogleSheetUrl(url) {
-  localStorage.setItem(GOOGLE_SHEET_STORAGE_KEY, String(url).trim());
-}
-
-export function clearSavedGoogleSheetUrl() {
-  localStorage.removeItem(GOOGLE_SHEET_STORAGE_KEY);
-}
 
 /** Exact lookup first, then case-insensitive alphanumeric fallback */
 function pickExact(row, exactName, fallbackAliases = [], fallback = '') {
@@ -193,7 +180,105 @@ const MEMBER_SPECS = [
 ];
 
 /**
- * Parses 1-row-per-team Google Sheet CSV / Excel rows into canonical team objects.
+ * Masks sensitive values for safe screen-sharing/presenting.
+ * Detects field type automatically from column header name.
+ */
+export function isSensitiveHeader(header) {
+  const h = String(header || '').trim().toLowerCase();
+  if (!h) return false;
+  return /account|bank|ifsc|utr|reference|ref\b|transaction id|tx id|payment id|receipt|proof|aadhaar|aadhar|pan\b|passport|phone|mobile|whatsapp|contact|emergency|email|mail|photo|cutout|id image|id proof|college id|folder|drive|url|link/.test(h);
+}
+
+export function maskGenericValue(raw, header = '') {
+  const str = String(raw ?? '').trim();
+  if (!str) return '—';
+
+  const h = String(header || '').trim().toLowerCase();
+
+  // Links / URLs
+  if (/^https?:\/\//i.test(str) || /url|link|proof|folder|drive|photo|cutout|id image/.test(h)) {
+    return '•••••• (hidden link)';
+  }
+
+  // Email
+  if (h.includes('email') || h.includes('mail') || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str)) {
+    const at = str.indexOf('@');
+    if (at > 0) {
+      const local = str.slice(0, at);
+      const domain = str.slice(at);
+      return `${local[0]}•••${domain}`;
+    }
+    return '••••@••••';
+  }
+
+  // Aadhaar (12 digits)
+  if (h.includes('aadhaar') || h.includes('aadhar')) {
+    return maskAadhaar(str);
+  }
+
+  // Account holder / emergency contact person names
+  if (h.includes('holder') || (h.includes('emergency') && h.includes('name'))) {
+    return str
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => `${part[0]}${'•'.repeat(Math.min(Math.max(part.length - 1, 2), 5))}`)
+      .join(' ');
+  }
+
+  // Numbers / phones / account numbers / UTR / IFSC / IDs
+  const compact = str.replace(/\s+/g, '');
+  if (compact.length <= 4) return '•'.repeat(Math.max(compact.length, 4));
+  const last4 = compact.slice(-4);
+  if (h.includes('phone') || h.includes('mobile') || h.includes('emergency') || h.includes('whatsapp')) {
+    return `••••••${last4}`;
+  }
+  return `••••${last4}`;
+}
+
+/**
+ * Converts a 2D array of Google Sheets values (row 0 = headers) into row objects
+ * WITHOUT dropping or stripping any column (even trailing or blank-header columns with data).
+ */
+export function rowsToObjects(values = []) {
+  if (!Array.isArray(values) || values.length < 1) return { headers: [], rows: [] };
+
+  // Determine widest row so no extra column beyond row 0 is ever dropped
+  const maxCols = values.reduce((max, row) => (Array.isArray(row) ? Math.max(max, row.length) : max), 0);
+  const rawHeaderRow = Array.isArray(values[0]) ? values[0] : [];
+  const dataRows = values.slice(1).filter((r) => Array.isArray(r) && r.some((c) => String(c ?? '').trim() !== ''));
+
+  const headers = [];
+  const colIndices = [];
+  const usedNames = new Map();
+
+  for (let c = 0; c < maxCols; c++) {
+    let key = String(rawHeaderRow[c] ?? '').trim();
+    const columnHasData = dataRows.some((r) => String(r[c] ?? '').trim() !== '');
+    if (!key) {
+      if (!columnHasData) continue; // ignore truly empty trailing column with no header & no data
+      key = `Column ${c + 1}`;
+    }
+    // Deduplicate identical header names so zero columns get overwritten
+    const seen = usedNames.get(key) || 0;
+    usedNames.set(key, seen + 1);
+    const uniqueKey = seen === 0 ? key : `${key} (${seen + 1})`;
+    headers.push(uniqueKey);
+    colIndices.push(c);
+  }
+
+  const rows = dataRows.map((cells) => {
+    const obj = {};
+    for (let i = 0; i < headers.length; i++) {
+      obj[headers[i]] = cells[colIndices[i]] ?? '';
+    }
+    return obj;
+  });
+
+  return { headers, rows };
+}
+
+/**
+ * Parses 1-row-per-team Google Sheet / Excel row objects into canonical team objects.
  */
 export function normalizeTeams(rawRows = []) {
   return rawRows
@@ -287,6 +372,12 @@ export function normalizeTeams(rawRows = []) {
         designation: pickExact(row, 'Mentor Designation', ['Mentor Role'], ''),
       };
 
+      // Preserve 100% of original raw row key/value pairs without dropping any field
+      const raw = {};
+      for (const [k, v] of Object.entries(row)) {
+        raw[k] = v ?? '';
+      }
+
       return {
         registrationId,
         submittedAt,
@@ -317,6 +408,7 @@ export function normalizeTeams(rawRows = []) {
         dayScholars,
         members,
         mentor,
+        raw,
       };
     });
 }
@@ -345,84 +437,22 @@ export function normalizeExpenses(rawRows = []) {
 }
 
 /**
- * Automatically converts Google Sheets `/edit#gid=...` or `/view` URLs to direct CSV export:
- * https://docs.google.com/spreadsheets/d/SHEET_ID/export?format=csv&gid=GID
+ * Converts a 2D `values` payload returned by GET /api/data into a dashboard dataset.
  */
-export function resolveGoogleSheetCsvUrl(inputUrl) {
-  const trimmed = String(inputUrl || '').trim();
-  if (!trimmed) {
-    throw new Error('Please paste a Google Sheets URL or CSV link.');
-  }
-
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error('Invalid URL format. Please include https://');
-  }
-
-  if (parsed.hostname.includes('docs.google.com') && parsed.pathname.includes('/spreadsheets/d/')) {
-    if (trimmed.includes('output=csv') || trimmed.includes('format=csv')) {
-      return trimmed;
-    }
-    const idMatch = parsed.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
-    if (idMatch && !parsed.pathname.includes('/d/e/')) {
-      const gidMatch = (parsed.hash + parsed.search).match(/gid=([0-9]+)/);
-      const gid = gidMatch ? gidMatch[1] : '0';
-      return `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv&gid=${gid}`;
-    }
-  }
-
-  return trimmed;
-}
-
-export async function loadFromGoogleSheet(rawUrl) {
-  const csvUrl = resolveGoogleSheetCsvUrl(rawUrl);
-
-  let response;
-  try {
-    response = await fetch(csvUrl);
-  } catch {
-    throw new Error('Could not reach the Google Sheet CSV. Ensure link sharing is "Anyone with the link" or "Publish to web → CSV".');
-  }
-
-  if (!response.ok) {
-    throw new Error(`Sheet request failed (HTTP ${response.status}). Check that the sheet is publicly accessible.`);
-  }
-
-  const csvText = await response.text();
-  if (!csvText.trim()) throw new Error('The CSV response was empty.');
-  if (/^\s*<!doctype html|^\s*<html/i.test(csvText)) {
-    throw new Error('Received HTML instead of CSV. Set Google Sheet sharing to "Anyone with the link" or publish as CSV.');
-  }
-
-  const parsed = Papa.parse(csvText, {
-    header: true,
-    skipEmptyLines: true,
-    dynamicTyping: false,
-  });
-
-  if (parsed.errors?.length > 0 && parsed.data.length === 0) {
-    throw new Error(`CSV parse error: ${parsed.errors[0].message}`);
-  }
-
-  const teams = normalizeTeams(parsed.data);
-  if (teams.length === 0) {
-    throw new Error('No valid team rows found in the CSV.');
-  }
-
+export function loadFromApiValues(values = []) {
+  const { headers, rows } = rowsToObjects(values);
+  const teams = normalizeTeams(rows);
   const totalParticipants = teams.reduce((s, t) => s + t.members.length, 0);
-  saveGoogleSheetUrl(rawUrl);
+
   return {
     teams,
+    rawHeaders: headers,
     expenses: [],
     source: {
       type: 'sheet',
       label: 'Live Sheet',
-      detail: `${teams.length} teams · ${totalParticipants} participants`,
+      detail: `${teams.length} teams · ${totalParticipants} participants · ${headers.length} columns`,
       updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      url: rawUrl,
-      csvUrl,
     },
   };
 }
@@ -447,6 +477,16 @@ export async function loadFromFile(file) {
     workbook.SheetNames[0];
 
   const teamRows = XLSX.utils.sheet_to_json(workbook.Sheets[teamSheetName], { defval: '' });
+  const rawHeaders = [];
+  const headerSet = new Set();
+  for (const row of teamRows) {
+    for (const k of Object.keys(row)) {
+      if (!headerSet.has(k)) {
+        headerSet.add(k);
+        rawHeaders.push(k);
+      }
+    }
+  }
   const teams = normalizeTeams(teamRows);
   if (teams.length === 0) {
     throw new Error(`No valid team rows found in sheet "${teamSheetName}".`);
@@ -464,11 +504,12 @@ export async function loadFromFile(file) {
   const totalParticipants = teams.reduce((s, t) => s + t.members.length, 0);
   return {
     teams,
+    rawHeaders,
     expenses,
     source: {
       type: 'file',
       label: 'Uploaded File',
-      detail: `${file.name} · ${teams.length} teams · ${totalParticipants} participants`,
+      detail: `${file.name} · ${teams.length} teams · ${totalParticipants} participants · ${rawHeaders.length} columns`,
       updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       fileName: file.name,
     },

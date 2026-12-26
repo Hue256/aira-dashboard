@@ -57,17 +57,12 @@ export function createFilterStore() {
       (team.city || '').toLowerCase().includes(q) ||
       (team.state || '').toLowerCase().includes(q) ||
       (team.arena || '').toLowerCase().includes(q) ||
-      (team.contactEmail || '').toLowerCase().includes(q) ||
-      (team.utrReference || '').toLowerCase().includes(q) ||
-      (team.accountHolderName || '').toLowerCase().includes(q) ||
-      (team.bankName || '').toLowerCase().includes(q) ||
       (team.mentor?.name || '').toLowerCase().includes(q);
     if (teamHit) return true;
 
     return (team.members || []).some(
       (m) =>
         (m.name || '').toLowerCase().includes(q) ||
-        (m.phone || '').toLowerCase().includes(q) ||
         (m.food || '').toLowerCase().includes(q) ||
         (m.accom || '').toLowerCase().includes(q) ||
         (m.tshirtSize || '').toLowerCase().includes(q)
