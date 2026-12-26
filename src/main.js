@@ -35,6 +35,7 @@ const appState = {
   breakdownGroupBy: 'state',      // 'state' | 'city' | 'arena'
   sizeChartUnit: 'both',          // 'both' | 'in' | 'cm'
   filtersPopoverOpen: false,
+  profilePopoverOpen: false,
   openFilterDim: 'state',         // active dimension tab inside Filters popover
   filterDimQueries: { state: '', city: '', college: '', arena: '' },
   expandedTeams: new Set(),
@@ -368,7 +369,7 @@ function renderShell() {
       <header class="shrink-0 z-30 border-b border-slate-200 bg-white px-3 sm:px-4 shadow-sm">
         <div class="min-h-[54px] py-2 lg:py-0 lg:h-[54px] flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
           <!-- Brand + Source Badge -->
-          <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-center gap-2 shrink-0 min-w-0">
             <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400/25 to-slate-900 border border-cyan-400/40 flex items-center justify-center shrink-0">
               <svg class="w-4 h-4 text-cyan-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="4" y="8" width="16" height="11" rx="3" />
@@ -380,12 +381,12 @@ function renderShell() {
             </div>
             <div class="flex items-center gap-2 min-w-0">
               <h1 class="text-sm sm:text-base font-bold tracking-tight text-slate-50 whitespace-nowrap">Mission AIRA A27</h1>
-              <span id="source-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium border whitespace-nowrap"></span>
+              <span id="source-badge" class="hidden xl:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium border whitespace-nowrap"></span>
             </div>
           </div>
 
-          <!-- Navigation Tabs -->
-          <nav class="order-3 lg:order-2 w-full lg:w-auto flex items-center justify-center gap-0.5 p-0.5 rounded-lg bg-slate-100 border border-slate-200 overflow-x-auto" aria-label="Dashboard sections">
+          <!-- Navigation Tabs (no scrollbar, wraps gracefully on small mobile only) -->
+          <nav class="order-3 lg:order-2 w-full lg:w-auto flex flex-wrap lg:flex-nowrap items-center justify-center gap-0.5 p-0.5 rounded-lg bg-slate-100 border border-slate-200 shrink-0" aria-label="Dashboard sections">
             ${[
               { id: 'overview', label: 'Overview' },
               { id: 'teams', label: 'Teams' },
@@ -398,7 +399,7 @@ function renderShell() {
               <button
                 type="button"
                 data-tab="${tab.id}"
-                class="nav-tab-btn px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer inline-flex items-center gap-1"
+                class="nav-tab-btn px-2.5 xl:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer inline-flex items-center gap-1"
               >${
                 tab.icon === 'lock'
                   ? `<svg class="w-3 h-3 shrink-0 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`
@@ -409,78 +410,90 @@ function renderShell() {
               .join('')}
           </nav>
 
-          <!-- Right Controls: Filters, Refresh, Upload, Email, Logout, Theme -->
-          <div class="order-2 lg:order-3 flex items-center gap-1.5 relative flex-wrap justify-end">
+          <!-- Right Controls: Filters, Upload, Profile, Logout, Theme (single row) -->
+          <div class="order-2 lg:order-3 flex items-center gap-1.5 shrink-0 flex-nowrap relative justify-end">
             <!-- Filters Popover Trigger -->
             <div class="relative popover-anchor" id="filters-popover-anchor">
               <button
                 id="btn-filters-popover"
                 type="button"
                 data-action="toggle-filters"
-                class="h-8 px-2.5 rounded-lg bg-[#0c1424] hover:bg-slate-800 border border-slate-700/80 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                aria-label="Filters"
+                class="h-8 px-2 xl:px-2.5 rounded-lg bg-[#0c1424] hover:bg-slate-800 border border-slate-700/80 text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
               >
-                <svg class="w-3.5 h-3.5 text-cyan-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <svg class="w-3.5 h-3.5 text-cyan-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M3 4h18l-7 8v6l-4 2v-8L3 4z"/>
                 </svg>
-                <span class="hidden sm:inline">Filters</span>
+                <span class="hidden xl:inline">Filters</span>
                 <span id="header-filter-count" class="hidden px-1.5 py-0.2 rounded-full bg-cyan-400/25 text-cyan-200 font-mono text-[10px]"></span>
               </button>
               <div id="filters-popover" class="hidden dropdown-panel absolute right-0 top-full mt-2 w-[310px] sm:w-[370px] rounded-xl p-3 z-50 animate-modal-in"></div>
             </div>
 
-            <button
-              id="btn-refresh-sheet"
-              type="button"
-              data-action="refresh-data"
-              class="h-8 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-              title="Refresh data from the authenticated Google Sheet"
-            >
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/>
-              </svg>
-              <span class="hidden sm:inline">Refresh</span>
-            </button>
-
             <label
               for="file-upload-input"
               title="Upload local .xlsx / .csv file"
-              class="h-8 px-2 sm:px-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              aria-label="Upload local .xlsx / .csv file"
+              class="h-8 px-2 2xl:px-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-600/60 text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
             >
               <svg class="w-3.5 h-3.5 text-amber-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="17 8 12 3 7 8"/>
                 <line x1="12" y1="3" x2="12" y2="15"/>
               </svg>
-              <span class="hidden xl:inline">Upload</span>
+              <span class="hidden 2xl:inline">Upload</span>
               <input id="file-upload-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
             </label>
 
-            <!-- Signed-in Email + Log Out -->
-            <div class="hidden md:flex items-center gap-1.5 pl-1.5 border-l border-slate-200 dark:border-slate-700">
-              <span
-                id="header-user-email"
-                class="text-[11px] font-mono text-slate-400 truncate max-w-[140px] xl:max-w-[190px]"
-                title="${escapeHtml(appState.userEmail)}"
-              >${escapeHtml(appState.userEmail)}</span>
+            <!-- Divider -->
+            <span class="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" aria-hidden="true"></span>
+
+            <!-- Profile / Account Icon with Custom Styled Tooltip/Popover -->
+            <div class="relative profile-anchor shrink-0" id="profile-popover-anchor" data-open="false">
+              <button
+                id="btn-profile-popover"
+                type="button"
+                data-action="toggle-profile"
+                aria-label="Account info"
+                aria-expanded="false"
+                aria-describedby="profile-tooltip"
+                class="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 inline-flex items-center justify-center transition cursor-pointer shrink-0"
+              >
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="8" r="4" />
+                  <path d="M5 20a7 7 0 0 1 14 0" />
+                </svg>
+              </button>
+              <div
+                id="profile-tooltip"
+                role="tooltip"
+                class="profile-tooltip dropdown-panel absolute right-0 top-full mt-2 min-w-[210px] max-w-[300px] rounded-xl px-3.5 py-2.5 z-50"
+              >
+                <span class="absolute -top-1.5 right-3 w-2.5 h-2.5 rotate-45 bg-white border-l border-t border-slate-200 dark:bg-slate-800 dark:border-slate-600" aria-hidden="true"></span>
+                <div class="relative">
+                  <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Signed in as</div>
+                  <div id="profile-tooltip-email" class="text-xs font-mono font-medium text-slate-100 mt-0.5 break-all">${escapeHtml(appState.userEmail)}</div>
+                </div>
+              </div>
             </div>
+
+            ${renderThemeToggleButton()}
 
             <button
               id="btn-logout"
               type="button"
               data-action="logout"
               ${appState.isLoggingOut ? 'disabled' : ''}
-              title="Log out${appState.userEmail ? ` (${escapeHtml(appState.userEmail)})` : ''}"
-              class="h-8 px-2.5 rounded-lg border border-rose-300/70 bg-rose-50 hover:bg-rose-100 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 dark:text-rose-200 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+              aria-label="Log out"
+              class="h-8 px-2 sm:px-2.5 rounded-lg border border-rose-300/70 bg-rose-50 hover:bg-rose-100 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 dark:text-rose-200 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
             >
-              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
                 <polyline points="16 17 21 12 16 7"/>
                 <line x1="21" y1="12" x2="9" y2="12"/>
               </svg>
-              <span>Log out</span>
+              <span class="hidden sm:inline">Log out</span>
             </button>
-
-            ${renderThemeToggleButton()}
           </div>
         </div>
       </header>
@@ -495,10 +508,15 @@ function renderShell() {
 // Header & Popovers
 // ---------------------------------------------------------------------------
 function renderHeaderState() {
-  const emailEl = document.getElementById('header-user-email');
-  if (emailEl) {
-    emailEl.textContent = appState.userEmail || '';
-    emailEl.title = appState.userEmail || '';
+  const tooltipEmail = document.getElementById('profile-tooltip-email');
+  if (tooltipEmail) {
+    tooltipEmail.textContent = appState.userEmail || 'Unknown user';
+  }
+  const profileAnchor = document.getElementById('profile-popover-anchor');
+  const profileBtn = document.getElementById('btn-profile-popover');
+  if (profileAnchor && profileBtn) {
+    profileAnchor.setAttribute('data-open', String(appState.profilePopoverOpen));
+    profileBtn.setAttribute('aria-expanded', String(appState.profilePopoverOpen));
   }
 
   const badge = document.getElementById('source-badge');
@@ -509,12 +527,12 @@ function renderHeaderState() {
     none: { cls: 'bg-slate-100 border-slate-200 text-slate-600', dot: 'bg-slate-400', glow: 'rgba(100,116,139,0.35)' },
   }[appState.source.type] || { cls: 'bg-slate-100 border-slate-200 text-slate-600', dot: 'bg-slate-400', glow: 'rgba(100,116,139,0.35)' };
 
-  badge.className = `hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium border whitespace-nowrap ${cfg.cls}`;
+  badge.className = `hidden xl:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium border whitespace-nowrap ${cfg.cls}`;
   badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full status-beacon ${cfg.dot}" style="--beacon-color:${cfg.glow}"></span><span>${escapeHtml(appState.source.label)}</span>`;
   document.querySelectorAll('.nav-tab-btn').forEach((btn) => {
     const active = btn.dataset.tab === appState.activeTab;
     const isSensitive = btn.dataset.tab === 'sensitive';
-    btn.className = `nav-tab-btn px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition cursor-pointer inline-flex items-center gap-1 ${
+    btn.className = `nav-tab-btn px-2.5 xl:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer inline-flex items-center gap-1 ${
       active
         ? isSensitive
           ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40 shadow-sm'
@@ -1677,6 +1695,7 @@ function resetDashboardState() {
   };
   appState.activeTab = 'overview';
   appState.filtersPopoverOpen = false;
+  appState.profilePopoverOpen = false;
   appState.expandedTeams.clear();
   appState.revealedSensitiveTeams.clear();
   appState.revealSensitive = false;
@@ -1706,12 +1725,6 @@ function applyDataset(dataset) {
 
 function setLoadingState(loading) {
   appState.isLoadingData = loading;
-  const btn = document.getElementById('btn-refresh-sheet');
-  if (!btn) return;
-  btn.disabled = loading;
-  btn.innerHTML = loading
-    ? `<svg class="w-3.5 h-3.5 animate-spin text-cyan-300" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2.5" class="opacity-25"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg><span class="hidden sm:inline">Syncing…</span>`
-    : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.66 0 3-4.03 3-9s-1.34-9-3-9m0 18c-1.66 0-3-4.03-3-9s1.34-9 3-9"/></svg><span class="hidden sm:inline">Refresh</span>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1867,15 +1880,23 @@ function wireEvents() {
       return;
     }
 
-    // Refresh authenticated Google Sheet data
-    if (t.closest('[data-action="refresh-data"]')) {
-      void fetchDashboardData({ initial: false, notify: true });
+    // Profile icon popover toggle (tap/click support alongside hover/focus)
+    if (t.closest('[data-action="toggle-profile"]')) {
+      appState.profilePopoverOpen = !appState.profilePopoverOpen;
+      if (appState.profilePopoverOpen) {
+        appState.filtersPopoverOpen = false;
+      }
+      renderHeaderState();
+      renderFiltersPopover();
       return;
     }
 
     // Filters popover toggle
     if (t.closest('[data-action="toggle-filters"]')) {
       appState.filtersPopoverOpen = !appState.filtersPopoverOpen;
+      if (appState.filtersPopoverOpen) {
+        appState.profilePopoverOpen = false;
+      }
       renderHeaderState();
       renderFiltersPopover();
       return;
@@ -2053,6 +2074,10 @@ function wireEvents() {
       renderHeaderState();
       renderFiltersPopover();
     }
+    if (appState.profilePopoverOpen && !t.closest('#profile-popover-anchor')) {
+      appState.profilePopoverOpen = false;
+      renderHeaderState();
+    }
   });
 
   // Checkbox filter changes & optional local file upload
@@ -2126,8 +2151,9 @@ function wireEvents() {
 
   // Escape closes popovers
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && appState.filtersPopoverOpen) {
+    if (e.key === 'Escape' && (appState.filtersPopoverOpen || appState.profilePopoverOpen)) {
       appState.filtersPopoverOpen = false;
+      appState.profilePopoverOpen = false;
       renderHeaderState();
       renderFiltersPopover();
     }
